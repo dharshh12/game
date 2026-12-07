@@ -15,6 +15,12 @@ const gameState = {
   chamberOpen: false,
   discs: [],
   gears: [],
+  fractures: [
+    { platformIndex: 0, position: 0.58, widthRatio: 0.14, state: "stable", warningUntil: 0, brokenUntil: 0, repairUntil: 0 },
+    { platformIndex: 1, position: 0.42, widthRatio: 0.14, state: "stable", warningUntil: 0, brokenUntil: 0, repairUntil: 0 },
+    { platformIndex: 2, position: 0.32, widthRatio: 0.14, state: "stable", warningUntil: 0, brokenUntil: 0, repairUntil: 0 },
+    { platformIndex: 2, position: 0.7, widthRatio: 0.14, state: "stable", warningUntil: 0, brokenUntil: 0, repairUntil: 0 }
+  ],
   boardingGaps: [
     { arrayIndex: 0, safeUntil: 0, feedback: "", feedbackUntil: 0 },
     { arrayIndex: 1, safeUntil: 0, feedback: "", feedbackUntil: 0 }
@@ -82,11 +88,47 @@ function isBoardingWindowOpen(index) {
   return phase >= 1.05 && phase < 1.9;
 }
 
+function getFractureBounds(fracture) {
+  const platform = getPlatforms()[fracture.platformIndex];
+  const platformWidth = platform.width;
+  const width = Math.min(platformWidth * 0.35, Math.max(28, platformWidth * fracture.widthRatio));
+  const centerX = platform.x + platformWidth * fracture.position;
+  return {
+    left: Math.max(platform.x, centerX - width / 2),
+    right: Math.min(platform.x + platformWidth, centerX + width / 2),
+    y: platform.y,
+    width,
+    platformIndex: fracture.platformIndex
+  };
+}
+
 function getPlayerSurfaces() {
   const floorY = getFloorY();
   const gaps = getBoardingGaps();
-  const surfaces = getPlatforms();
+  const platforms = getPlatforms();
+  const surfaces = [];
   let floorStart = 0;
+
+  for (let platformIndex = 0; platformIndex < platforms.length; platformIndex += 1) {
+    const platform = platforms[platformIndex];
+    const holes = gameState.fractures
+      .filter((fracture) =>
+        fracture.platformIndex === platformIndex &&
+        (fracture.state === "broken" || fracture.state === "repairing")
+      )
+      .map(getFractureBounds)
+      .sort((first, second) => first.left - second.left);
+    let platformStart = platform.x;
+    for (const hole of holes) {
+      if (hole.left > platformStart) {
+        surfaces.push({ x: platformStart, y: platform.y, width: hole.left - platformStart });
+      }
+      platformStart = Math.max(platformStart, hole.right);
+    }
+    if (platformStart < platform.x + platform.width) {
+      surfaces.push({ x: platformStart, y: platform.y, width: platform.x + platform.width - platformStart });
+    }
+  }
 
   for (const gap of gaps) {
     if (gap.left > floorStart) {
@@ -233,6 +275,36 @@ function updateBoardingGapTimers() {
       } else {
         gameState.boardingGaps[gap.index].safeUntil = 0;
       }
+    }
+  }
+}
+
+function updateFractures() {
+  const player = gameState.player;
+
+  for (const fracture of gameState.fractures) {
+    if (fracture.state === "warning" && gameState.elapsedTime >= fracture.warningUntil) {
+      fracture.state = "broken";
+      fracture.brokenUntil = gameState.elapsedTime + 3;
+      showStatus("FROST FRACTURE - PLATFORM CRACKED");
+    } else if (fracture.state === "broken" && gameState.elapsedTime >= fracture.brokenUntil) {
+      fracture.state = "repairing";
+      fracture.repairUntil = gameState.elapsedTime + 0.9;
+    } else if (fracture.state === "repairing" && gameState.elapsedTime >= fracture.repairUntil) {
+      fracture.state = "stable";
+    }
+
+    if (fracture.state !== "stable" || !player.grounded) {
+      continue;
+    }
+
+    const bounds = getFractureBounds(fracture);
+    const overlaps = player.x + player.width > bounds.left && player.x < bounds.right;
+    const standingOnPlatform = Math.abs(player.y + player.height - bounds.y) < 2;
+    if (overlaps && standingOnPlatform) {
+      fracture.state = "warning";
+      fracture.warningUntil = gameState.elapsedTime + 1.25;
+      showStatus("FROST FRACTURE WARNING - MOVE!");
     }
   }
 }
@@ -554,6 +626,8 @@ function update(deltaTime) {
     player.velocityY = 0;
   }
 
+  updateFractures();
+
   if (player.grounded && Math.abs(player.velocityX) > 8) {
     player.walkTime += deltaTime * 11;
   } else if (player.grounded) {
@@ -609,6 +683,69 @@ function drawPlatform(x, y, width, height) {
   context.fillRect(x + 10, y + 3, Math.max(0, width - 20), 2);
   context.fillStyle = "#0a1925";
   context.fillRect(x + 12, y + height, Math.max(0, width - 24), 7);
+}
+
+function drawFracture(fracture) {
+  const bounds = getFractureBounds(fracture);
+  const height = fracture.platformIndex === 2 ? 18 : 15;
+  const centerX = (bounds.left + bounds.right) / 2;
+  const centerY = bounds.y + height / 2;
+  const isWarning = fracture.state === "warning";
+  const isBroken = fracture.state === "broken";
+  const isRepairing = fracture.state === "repairing";
+  const pulse = 0.45 + (Math.sin(gameState.elapsedTime * 16) + 1) * 0.275;
+
+  context.save();
+  if (isBroken) {
+    context.fillStyle = "#06131f";
+    context.fillRect(bounds.left, bounds.y - 2, bounds.width, height + 12);
+    context.strokeStyle = "#ffad6e";
+    context.lineWidth = 2;
+    context.beginPath();
+    context.moveTo(bounds.left, bounds.y - 2);
+    context.lineTo(bounds.left + bounds.width * 0.24, bounds.y + height * 0.42);
+    context.lineTo(centerX - 2, bounds.y + height + 8);
+    context.moveTo(bounds.right, bounds.y - 2);
+    context.lineTo(bounds.left + bounds.width * 0.72, bounds.y + height * 0.55);
+    context.lineTo(centerX + 3, bounds.y + height + 8);
+    context.stroke();
+  } else {
+    if (isRepairing) {
+      const progress = 1 - (fracture.repairUntil - gameState.elapsedTime) / 0.9;
+      context.fillStyle = `rgba(70, 231, 244, ${Math.max(0, progress) * 0.62})`;
+      context.fillRect(bounds.left, bounds.y, bounds.width, height);
+    }
+
+    context.beginPath();
+    context.moveTo(bounds.left, centerY + 2);
+    context.lineTo(bounds.left + bounds.width * 0.2, centerY - 3);
+    context.lineTo(bounds.left + bounds.width * 0.38, centerY + 3);
+    context.lineTo(centerX, centerY - 4);
+    context.lineTo(bounds.left + bounds.width * 0.66, centerY + 3);
+    context.lineTo(bounds.left + bounds.width * 0.82, centerY - 2);
+    context.lineTo(bounds.right, centerY + 1);
+    context.strokeStyle = isWarning
+      ? `rgba(255, 139, 91, ${pulse})`
+      : isRepairing ? "#8ffaff" : "rgba(201, 248, 255, 0.62)";
+    context.lineWidth = isWarning ? 2 : 1;
+    context.shadowColor = isWarning ? "#ff805b" : "#7ff6ff";
+    context.shadowBlur = isWarning ? 14 * pulse : isRepairing ? 8 : 2;
+    context.stroke();
+  }
+
+  if (isWarning || isBroken || isRepairing) {
+    context.fillStyle = isBroken
+      ? "#ffab73"
+      : isWarning ? `rgba(255, 195, 129, ${pulse})` : "#aaffff";
+    context.font = "600 6px system-ui, sans-serif";
+    context.textAlign = "center";
+    context.fillText(
+      isBroken ? "UNSAFE" : isWarning ? "WARNING" : "REFORMING",
+      centerX,
+      bounds.y - 5
+    );
+  }
+  context.restore();
 }
 
 function drawBoardingBarrier(gap) {
@@ -1300,6 +1437,9 @@ function render() {
   drawPlatform(platforms[0].x, platforms[0].y, platforms[0].width, 15);
   drawPlatform(platforms[1].x, platforms[1].y, platforms[1].width, 15);
   drawPlatform(platforms[2].x, platforms[2].y, platforms[2].width, 18);
+  for (const fracture of gameState.fractures) {
+    drawFracture(fracture);
+  }
 
   const floorY = height * 0.82;
   const floorGradient = context.createLinearGradient(0, floorY, 0, height);

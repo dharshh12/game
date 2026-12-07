@@ -11,9 +11,14 @@ const gameState = {
   jumpQueued: false,
   interactQueued: false,
   launchQueued: false,
+  boardQueued: false,
   chamberOpen: false,
   discs: [],
   gears: [],
+  boardingGaps: [
+    { arrayIndex: 0, safeUntil: 0, feedback: "", feedbackUntil: 0 },
+    { arrayIndex: 1, safeUntil: 0, feedback: "", feedbackUntil: 0 }
+  ],
   stroboscopes: [
     { side: "left", activeUntil: 0, aligned: false },
     { side: "right", activeUntil: 0, aligned: false }
@@ -51,6 +56,52 @@ function getPlatforms() {
 
 function getFloorY() {
   return gameState.height * 0.82;
+}
+
+function getBoardingGaps() {
+  const width = Math.max(30, gameState.width * 0.1);
+  const floorY = getFloorY();
+  return gameState.boardingGaps.map((gap, index) => {
+    const centerX = gameState.width * (index === 0 ? 0.3 : 0.75);
+    return {
+      ...gap,
+      index,
+      centerX,
+      width,
+      left: centerX - width / 2,
+      right: centerX + width / 2,
+      top: Math.max(0, floorY - 250),
+      floorY
+    };
+  });
+}
+
+function isBoardingWindowOpen(index) {
+  const period = 4.2;
+  const phase = (gameState.elapsedTime + index * 2.1) % period;
+  return phase >= 1.05 && phase < 1.9;
+}
+
+function getPlayerSurfaces() {
+  const floorY = getFloorY();
+  const gaps = getBoardingGaps();
+  const surfaces = getPlatforms();
+  let floorStart = 0;
+
+  for (const gap of gaps) {
+    if (gap.left > floorStart) {
+      surfaces.push({ x: floorStart, y: floorY, width: gap.left - floorStart });
+    }
+    if (gap.safeUntil > gameState.elapsedTime) {
+      surfaces.push({ x: gap.left, y: floorY, width: gap.width });
+    }
+    floorStart = gap.right;
+  }
+  if (floorStart < gameState.width) {
+    surfaces.push({ x: floorStart, y: floorY, width: gameState.width - floorStart });
+  }
+
+  return surfaces.sort((first, second) => first.y - second.y);
 }
 
 function getStroboscopePositions() {
@@ -119,10 +170,79 @@ function activateGearBank(arrayIndex) {
   }
 }
 
+function attemptBoardingFreeze() {
+  const playerCenterX = gameState.player.x + gameState.player.width / 2;
+  const gaps = getBoardingGaps();
+  let nearestGap = null;
+  let nearestDistance = Infinity;
+
+  for (const gap of gaps) {
+    const distance = Math.abs(gap.centerX - playerCenterX);
+    if (distance < nearestDistance) {
+      nearestGap = gap;
+      nearestDistance = distance;
+    }
+  }
+
+  if (!nearestGap || nearestDistance > 78) {
+    showStatus("MOVE CLOSER TO A BOARDING GAP");
+    return;
+  }
+
+  const gapState = gameState.boardingGaps[nearestGap.index];
+  if (gapState.safeUntil > gameState.elapsedTime) {
+    showStatus("BOARDING GAP ALREADY SAFE");
+    return;
+  }
+
+  if (!isBoardingWindowOpen(nearestGap.index)) {
+    gapState.feedback = "miss";
+    gapState.feedbackUntil = gameState.elapsedTime + 1.3;
+    showStatus("MISSED TIMING - WAIT FOR SAFE WINDOW");
+    return;
+  }
+
+  gapState.safeUntil = gameState.elapsedTime + 5.5;
+  gapState.feedback = "success";
+  gapState.feedbackUntil = gameState.elapsedTime + 1.5;
+  for (const gear of gameState.gears) {
+    if (gear.arrayIndex === nearestGap.arrayIndex) {
+      gear.state = "frozen";
+      gear.frozenUntil = gapState.safeUntil;
+      gear.synchronizedUntil = 0;
+    }
+  }
+  gameState.freezeEffect = {
+    startedAt: gameState.elapsedTime,
+    activeUntil: gameState.elapsedTime + 2,
+    x: nearestGap.centerX,
+    y: nearestGap.floorY - 70
+  };
+  gameState.frostValue += 50;
+  showStatus("PERFECT TIMING - BOARDING GAP OPEN");
+}
+
+function updateBoardingGapTimers() {
+  const player = gameState.player;
+  for (const gap of getBoardingGaps()) {
+    if (gap.safeUntil > 0 && gap.safeUntil <= gameState.elapsedTime) {
+      const playerOnBridge = player.x + player.width > gap.left &&
+        player.x < gap.right;
+      if (playerOnBridge) {
+        gameState.boardingGaps[gap.index].safeUntil = gameState.elapsedTime + 0.12;
+      } else {
+        gameState.boardingGaps[gap.index].safeUntil = 0;
+      }
+    }
+  }
+}
+
 function updateGears(deltaTime) {
   for (const gear of gameState.gears) {
     if (gear.state === "frozen" && gameState.elapsedTime >= gear.frozenUntil) {
-      gear.state = "synchronized";
+      gear.state = gear.synchronizedUntil > gameState.elapsedTime
+        ? "synchronized"
+        : "spinning";
     }
     if (gear.state === "synchronized" && gameState.elapsedTime >= gear.synchronizedUntil) {
       gear.state = "spinning";
@@ -315,6 +435,7 @@ function resizeCanvas() {
 
 function update(deltaTime) {
   const player = gameState.player;
+  updateBoardingGapTimers();
   const horizontal =
     Number(gameState.keys.has("ArrowRight") || gameState.keys.has("d")) -
     Number(gameState.keys.has("ArrowLeft") || gameState.keys.has("a"));
@@ -352,6 +473,11 @@ function update(deltaTime) {
   }
   gameState.launchQueued = false;
 
+  if (gameState.boardQueued) {
+    attemptBoardingFreeze();
+  }
+  gameState.boardQueued = false;
+
   player.x += player.velocityX * deltaTime;
   if (player.x < 0) {
     player.x = 0;
@@ -359,6 +485,27 @@ function update(deltaTime) {
   } else if (player.x + player.width > gameState.width) {
     player.x = gameState.width - player.width;
     player.velocityX = 0;
+  }
+
+  for (const gap of getBoardingGaps()) {
+    if (gap.safeUntil > gameState.elapsedTime) {
+      continue;
+    }
+
+    const overlapsGap = player.x + player.width > gap.left && player.x < gap.right;
+    const overlapsGateHeight = player.y + player.height > gap.top && player.y < gap.floorY;
+    if (!overlapsGap || !overlapsGateHeight) {
+      continue;
+    }
+
+    const direction = player.velocityX !== 0
+      ? Math.sign(player.velocityX)
+      : player.x + player.width / 2 < gap.centerX ? 1 : -1;
+    player.x = direction > 0 ? gap.left - player.width : gap.right;
+    player.velocityX = 0;
+    if (gameState.statusUntil <= gameState.elapsedTime) {
+      showStatus("GAP LOCKED - PRESS G IN SAFE WINDOW");
+    }
   }
 
   for (const disc of gameState.discs) {
@@ -387,9 +534,7 @@ function update(deltaTime) {
   player.grounded = false;
 
   if (player.velocityY >= 0) {
-    const surfaces = getPlatforms()
-      .concat({ x: 0, y: getFloorY(), width: gameState.width })
-      .sort((first, second) => first.y - second.y);
+    const surfaces = getPlayerSurfaces();
     for (const surface of surfaces) {
       const overlaps = player.x + player.width > surface.x &&
         player.x < surface.x + surface.width;
@@ -464,6 +609,91 @@ function drawPlatform(x, y, width, height) {
   context.fillRect(x + 10, y + 3, Math.max(0, width - 20), 2);
   context.fillStyle = "#0a1925";
   context.fillRect(x + 12, y + height, Math.max(0, width - 24), 7);
+}
+
+function drawBoardingBarrier(gap) {
+  if (gap.safeUntil > gameState.elapsedTime) {
+    return;
+  }
+
+  const safe = isBoardingWindowOpen(gap.index);
+  const failed = gap.feedback === "miss" && gap.feedbackUntil > gameState.elapsedTime;
+  const color = failed ? "#ff6382" : safe ? "#8affdc" : "#51a2b7";
+  const barrier = context.createLinearGradient(gap.centerX - 7, 0, gap.centerX + 7, 0);
+  barrier.addColorStop(0, "rgba(12, 41, 58, 0.1)");
+  barrier.addColorStop(0.5, failed ? "rgba(255, 65, 103, 0.55)" : safe
+    ? "rgba(94, 255, 213, 0.4)"
+    : "rgba(71, 189, 218, 0.28)");
+  barrier.addColorStop(1, "rgba(12, 41, 58, 0.1)");
+
+  context.save();
+  context.fillStyle = barrier;
+  context.fillRect(gap.centerX - 7, gap.top, 14, gap.floorY - gap.top);
+  context.shadowColor = color;
+  context.shadowBlur = failed ? 18 : safe ? 14 : 6;
+  context.strokeStyle = color;
+  context.lineWidth = failed ? 3 : 2;
+  context.beginPath();
+  context.moveTo(gap.centerX, gap.top);
+  context.lineTo(gap.centerX, gap.floorY);
+  context.stroke();
+  context.shadowBlur = 0;
+
+  const span = Math.max(1, gap.floorY - gap.top);
+  for (let marker = 0; marker < 6; marker += 1) {
+    const markerY = gap.top + ((marker * 37 + gameState.elapsedTime * 88) % span);
+    context.fillStyle = color;
+    context.fillRect(gap.centerX - 4, markerY, 8, 3);
+  }
+
+  context.strokeStyle = failed ? "rgba(255, 111, 139, 0.85)" : "rgba(120, 223, 239, 0.5)";
+  context.lineWidth = 3;
+  context.beginPath();
+  context.moveTo(gap.left, gap.top);
+  context.lineTo(gap.left, gap.floorY);
+  context.moveTo(gap.right, gap.top);
+  context.lineTo(gap.right, gap.floorY);
+  context.stroke();
+
+  context.fillStyle = color;
+  context.font = "600 7px system-ui, sans-serif";
+  context.textAlign = "center";
+  context.fillText(failed ? "MISSED" : safe ? "SAFE WINDOW" : "WAIT", gap.centerX, gap.top + 13);
+  context.textAlign = "left";
+  context.restore();
+}
+
+function drawBoardingGapSurface(gap) {
+  const isOpen = gap.safeUntil > gameState.elapsedTime;
+  const failed = gap.feedback === "miss" && gap.feedbackUntil > gameState.elapsedTime;
+  const pit = context.createLinearGradient(0, gap.floorY, 0, gameState.height);
+  pit.addColorStop(0, "#020a12");
+  pit.addColorStop(1, "#071522");
+  context.fillStyle = pit;
+  context.fillRect(gap.left, gap.floorY - 1, gap.width, gameState.height - gap.floorY + 1);
+  context.strokeStyle = failed ? "rgba(255, 99, 130, 0.9)" : "rgba(117, 226, 243, 0.45)";
+  context.lineWidth = 1;
+  context.strokeRect(gap.left, gap.floorY, gap.width, gameState.height - gap.floorY);
+
+  if (isOpen) {
+    const bridge = context.createLinearGradient(0, gap.floorY - 6, 0, gap.floorY + 5);
+    bridge.addColorStop(0, "#d5ffff");
+    bridge.addColorStop(0.35, "#4fe6ef");
+    bridge.addColorStop(1, "#167a99");
+    context.shadowColor = "#62faff";
+    context.shadowBlur = 14;
+    context.fillStyle = bridge;
+    context.fillRect(gap.left - 3, gap.floorY - 5, gap.width + 6, 10);
+    context.shadowBlur = 0;
+    context.fillStyle = "rgba(224, 255, 255, 0.85)";
+    context.fillRect(gap.left + 5, gap.floorY - 4, gap.width - 10, 2);
+  } else {
+    context.fillStyle = failed ? "#ff6382" : "#8faab6";
+    context.font = "600 7px system-ui, sans-serif";
+    context.textAlign = "center";
+    context.fillText(failed ? "RETRY G" : "G + SAFE", gap.centerX, gap.floorY + 17);
+    context.textAlign = "left";
+  }
 }
 
 function drawIceShard(x, y, size, mirrored) {
@@ -553,8 +783,15 @@ function drawShutterPanel() {
   const hasAlignedDisc = gameState.discs.some((disc) => disc.state === "aligning");
   const freezeActive = gameState.freezeEffect.activeUntil > gameState.elapsedTime;
   const pattern = getStrobePattern();
+  const playerCenterX = gameState.player.x + gameState.player.width / 2;
+  const nearbyGap = getBoardingGaps().reduce((nearest, gap) => {
+    const distance = Math.abs(gap.centerX - playerCenterX);
+    return !nearest || distance < nearest.distance ? { gap, distance } : nearest;
+  }, null);
+  const nearGap = nearbyGap && nearbyGap.distance <= 78;
+  const safeBoardingWindow = nearGap && isBoardingWindowOpen(nearbyGap.gap.index);
 
-  roundedRect(x, y, width, 112, 8);
+  roundedRect(x, y, width, 120, 8);
   context.fillStyle = "rgba(5, 23, 36, 0.94)";
   context.fill();
   context.strokeStyle = "rgba(71, 218, 245, 0.55)";
@@ -570,6 +807,7 @@ function drawShutterPanel() {
   context.font = "8px system-ui, sans-serif";
   context.fillText("PUSH DISC TO MOVE", x + 10, y + 38);
   context.fillText("FACE ARRAY  +  F", x + 10, y + 52);
+  context.fillText("G FREEZE AT SAFE", x + 10, y + 66);
 
   context.fillStyle = "#6b95a5";
   context.font = "600 7px system-ui, sans-serif";
@@ -579,39 +817,47 @@ function drawShutterPanel() {
       ? `SYNC FLASH  ${activeCount}/2`
       : `ARRAYS ${activeCount}/2  GEARS ${activeGearBanks}/2`,
     x + 10,
-    y + 72,
+    y + 84,
     width - 18
   );
   context.letterSpacing = "0px";
   if (frozenGearCount > 0) {
     context.fillStyle = "#baffff";
     context.font = "600 7px system-ui, sans-serif";
-    context.fillText("GEARS FROZEN", x + 10, y + 96, width - 18);
+    context.fillText("GEARS FROZEN", x + 10, y + 106, width - 18);
   } else if (synchronizedGearCount > 0) {
     context.fillStyle = "#aaffff";
     context.font = "600 7px system-ui, sans-serif";
-    context.fillText("GEARS SYNCHRONIZED", x + 10, y + 96, width - 18);
+    context.fillText("GEARS SYNCHRONIZED", x + 10, y + 106, width - 18);
   } else if (freezeActive) {
     context.fillStyle = "#aaffff";
     context.font = "600 7px system-ui, sans-serif";
-    context.fillText("FREEZE WAVE ACTIVE", x + 10, y + 96, width - 18);
+    context.fillText("FREEZE WAVE ACTIVE", x + 10, y + 106, width - 18);
   } else if (hasAlignedDisc) {
     context.fillStyle = "#aaffff";
     context.font = "600 7px system-ui, sans-serif";
     context.fillText(
       pattern.syncWindow ? "SYNC WINDOW - LOCKED" : "DISC ALIGNED - WAIT",
       x + 10,
-      y + 96,
+      y + 106,
       width - 18
     );
   } else if (gameState.statusUntil > gameState.elapsedTime) {
     context.fillStyle = "#9ff8ff";
     context.font = "600 7px system-ui, sans-serif";
-    context.fillText(gameState.statusMessage, x + 10, y + 96, width - 18);
+    context.fillText(gameState.statusMessage, x + 10, y + 106, width - 18);
+  } else if (safeBoardingWindow) {
+    context.fillStyle = "#9effd7";
+    context.font = "600 7px system-ui, sans-serif";
+    context.fillText("WINDOW OPEN - PRESS G", x + 10, y + 106, width - 18);
+  } else if (nearGap) {
+    context.fillStyle = "#6b95a5";
+    context.font = "7px system-ui, sans-serif";
+    context.fillText("WAIT FOR SAFE WINDOW", x + 10, y + 106, width - 18);
   } else {
     context.fillStyle = "#6b95a5";
     context.font = "7px system-ui, sans-serif";
-    context.fillText("L / R ARRAYS", x + 10, y + 96);
+    context.fillText("G TO BOARD GAPS", x + 10, y + 106);
   }
 }
 
@@ -995,6 +1241,10 @@ function render() {
     context.fill();
   }
 
+  for (const gap of getBoardingGaps()) {
+    drawBoardingBarrier(gap);
+  }
+
   const doorX = width * 0.42;
   const doorY = height * 0.43;
   const doorRadius = Math.min(width * 0.2, 72);
@@ -1070,6 +1320,10 @@ function render() {
   }
   context.stroke();
 
+  for (const gap of getBoardingGaps()) {
+    drawBoardingGapSurface(gap);
+  }
+
   for (const gear of gameState.gears) {
     drawGear(gear);
   }
@@ -1127,7 +1381,8 @@ const controlKeys = new Set([
   "d",
   " ",
   "e",
-  "f"
+  "f",
+  "g"
 ]);
 const jumpKeys = new Set(["ArrowUp", "w", " "]);
 
@@ -1144,6 +1399,9 @@ window.addEventListener("keydown", (event) => {
     if (!gameState.keys.has(key) && key === "f") {
       gameState.launchQueued = true;
     }
+    if (!gameState.keys.has(key) && key === "g") {
+      gameState.boardQueued = true;
+    }
     gameState.keys.add(key);
   }
 });
@@ -1158,12 +1416,13 @@ window.addEventListener("blur", () => {
   gameState.jumpQueued = false;
   gameState.interactQueued = false;
   gameState.launchQueued = false;
+  gameState.boardQueued = false;
 });
 window.addEventListener("resize", resizeCanvas);
 
 resizeCanvas();
 gameState.discs = [
-  createShutterDisc(0.36, 0.2),
+  createShutterDisc(0.42, 0.2),
   createShutterDisc(0.64, -0.25)
 ];
 gameState.gears = createGears();

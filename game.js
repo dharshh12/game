@@ -14,9 +14,17 @@ const gameState = {
   chamberOpen: false,
   discs: [],
   stroboscopes: [
-    { side: "left", activeUntil: 0 },
-    { side: "right", activeUntil: 0 }
+    { side: "left", activeUntil: 0, aligned: false },
+    { side: "right", activeUntil: 0, aligned: false }
   ],
+  frostValue: 9842,
+  freezeCount: 0,
+  freezeEffect: {
+    startedAt: 0,
+    activeUntil: 0,
+    x: 0,
+    y: 0
+  },
   statusMessage: "",
   statusUntil: 0,
   player: {
@@ -51,6 +59,19 @@ function getStroboscopePositions() {
     { x: wallInset + 34, y, radius: 17 },
     { x: gameState.width - wallInset - 34, y, radius: 17 }
   ];
+}
+
+function getStrobePattern() {
+  const beatDuration = 0.48;
+  const cycleTime = gameState.elapsedTime % (beatDuration * 4);
+  const slot = Math.floor(cycleTime / beatDuration);
+  const phase = (cycleTime % beatDuration) / beatDuration;
+  return {
+    slot,
+    phase,
+    flashOn: phase < 0.66 || (phase > 0.82 && phase < 0.94),
+    syncWindow: slot === 3 && phase < 0.66
+  };
 }
 
 function showStatus(message) {
@@ -111,11 +132,37 @@ function updateDiscs(deltaTime) {
 
       const target = getStroboscopePositions()[disc.targetIndex];
       if (Math.hypot(disc.x - target.x, disc.y - target.y) <= target.radius + disc.radius) {
-        gameState.stroboscopes[disc.targetIndex].activeUntil = gameState.elapsedTime + 6;
-        disc.state = "returning";
-        showStatus(`${disc.targetIndex === 0 ? "LEFT" : "RIGHT"} FROST ARRAY CHARGED`);
+        gameState.stroboscopes[disc.targetIndex].aligned = true;
+        disc.x = target.x;
+        disc.y = target.y;
+        disc.velocityX = 0;
+        disc.velocityY = 0;
+        disc.state = "aligning";
+        showStatus("DISC ALIGNED - WAIT FOR SYNC");
       } else if (disc.flightTime > 2.5) {
         disc.state = "returning";
+      }
+    } else if (disc.state === "aligning") {
+      const target = getStroboscopePositions()[disc.targetIndex];
+      const array = gameState.stroboscopes[disc.targetIndex];
+      const pattern = getStrobePattern();
+      disc.x = target.x;
+      disc.y = target.y;
+      disc.angle += deltaTime * 5;
+
+      if (pattern.syncWindow) {
+        array.aligned = false;
+        array.activeUntil = gameState.elapsedTime + 8;
+        disc.state = "returning";
+        gameState.frostValue += 158;
+        gameState.freezeCount += 1;
+        gameState.freezeEffect = {
+          startedAt: gameState.elapsedTime,
+          activeUntil: gameState.elapsedTime + 8,
+          x: target.x,
+          y: target.y
+        };
+        showStatus("SYNC LOCKED - FREEZE WAVE");
       }
     } else if (disc.state === "returning") {
       const deltaX = disc.originX - disc.x;
@@ -332,16 +379,19 @@ function drawPipe(x1, y1, x2, y2, lineWidth) {
 }
 
 function drawPlatform(x, y, width, height) {
+  const freezeActive = gameState.freezeEffect.activeUntil > gameState.elapsedTime;
   const gradient = context.createLinearGradient(x, y, x, y + height);
-  gradient.addColorStop(0, "#9bd5e2");
-  gradient.addColorStop(0.12, "#426e83");
+  gradient.addColorStop(0, freezeActive ? "#d4ffff" : "#9bd5e2");
+  gradient.addColorStop(0.12, freezeActive ? "#67b8cc" : "#426e83");
   gradient.addColorStop(0.5, "#203d52");
   gradient.addColorStop(1, "#0b1c2a");
 
   roundedRect(x, y, width, height, 5);
   context.fillStyle = gradient;
   context.fill();
-  context.strokeStyle = "rgba(162, 242, 255, 0.7)";
+  context.strokeStyle = freezeActive
+    ? "rgba(171, 255, 255, 0.95)"
+    : "rgba(162, 242, 255, 0.7)";
   context.lineWidth = 1;
   context.stroke();
 
@@ -380,6 +430,7 @@ function drawFrostConsole() {
   const x = Math.max(12, gameState.width - 132);
   const y = 104;
   const pulse = 0.7 + Math.sin(gameState.elapsedTime * 2) * 0.12;
+  const freezeActive = gameState.freezeEffect.activeUntil > gameState.elapsedTime;
 
   context.shadowColor = "#33dfff";
   context.shadowBlur = 18 * pulse;
@@ -398,15 +449,15 @@ function drawFrostConsole() {
   context.fillStyle = "#e3fbff";
   context.font = "700 21px system-ui, sans-serif";
   context.letterSpacing = "0px";
-  context.fillText("9,842", x + 10, y + 44);
+  context.fillText(gameState.frostValue.toLocaleString("en-US"), x + 10, y + 44);
   context.fillStyle = "#82aebe";
   context.font = "9px system-ui, sans-serif";
-  context.fillText("CRYO TEMP  -196°C", x + 10, y + 62);
+  context.fillText(freezeActive ? "CRYO TEMP  -203°C" : "CRYO TEMP  -196°C", x + 10, y + 62);
 
   roundedRect(x + 10, y + 75, 96, 5, 3);
   context.fillStyle = "#183847";
   context.fill();
-  roundedRect(x + 10, y + 75, 82, 5, 3);
+  roundedRect(x + 10, y + 75, freezeActive ? 92 : 82, 5, 3);
   context.fillStyle = "#55e5ee";
   context.fill();
   context.fillStyle = "#71cbd9";
@@ -414,7 +465,7 @@ function drawFrostConsole() {
   context.fillText("STABILITY", x + 10, y + 98);
   context.fillStyle = "#b5faff";
   context.textAlign = "right";
-  context.fillText("98.6%", x + 106, y + 98);
+  context.fillText(freezeActive ? "100%" : "98.6%", x + 106, y + 98);
   context.textAlign = "left";
 }
 
@@ -425,6 +476,9 @@ function drawShutterPanel() {
   const activeCount = gameState.stroboscopes.filter(
     (array) => array.activeUntil > gameState.elapsedTime
   ).length;
+  const hasAlignedDisc = gameState.discs.some((disc) => disc.state === "aligning");
+  const freezeActive = gameState.freezeEffect.activeUntil > gameState.elapsedTime;
+  const pattern = getStrobePattern();
 
   roundedRect(x, y, width, 112, 8);
   context.fillStyle = "rgba(5, 23, 36, 0.94)";
@@ -446,9 +500,26 @@ function drawShutterPanel() {
   context.fillStyle = "#6b95a5";
   context.font = "600 7px system-ui, sans-serif";
   context.letterSpacing = "0.7px";
-  context.fillText(`ARRAYS ONLINE  ${activeCount}/2`, x + 10, y + 72);
+  context.fillText(
+    pattern.slot === 3 ? `SYNC FLASH  ${activeCount}/2` : `ARRAYS ONLINE  ${activeCount}/2`,
+    x + 10,
+    y + 72
+  );
   context.letterSpacing = "0px";
-  if (gameState.statusUntil > gameState.elapsedTime) {
+  if (freezeActive) {
+    context.fillStyle = "#aaffff";
+    context.font = "600 7px system-ui, sans-serif";
+    context.fillText("FREEZE WAVE ACTIVE", x + 10, y + 96, width - 18);
+  } else if (hasAlignedDisc) {
+    context.fillStyle = "#aaffff";
+    context.font = "600 7px system-ui, sans-serif";
+    context.fillText(
+      pattern.syncWindow ? "SYNC WINDOW - LOCKED" : "DISC ALIGNED - WAIT",
+      x + 10,
+      y + 96,
+      width - 18
+    );
+  } else if (gameState.statusUntil > gameState.elapsedTime) {
     context.fillStyle = "#9ff8ff";
     context.font = "600 7px system-ui, sans-serif";
     context.fillText(gameState.statusMessage, x + 10, y + 96, width - 18);
@@ -461,12 +532,13 @@ function drawShutterPanel() {
 
 function drawStroboscope(array, target, index) {
   const isActive = array.activeUntil > gameState.elapsedTime;
+  const pattern = getStrobePattern();
   const pulse = isActive ? 0.7 + Math.sin(gameState.elapsedTime * 12) * 0.3 : 0.35;
 
   context.save();
   context.translate(target.x, target.y);
   context.shadowColor = isActive ? "#7affff" : "#3887a1";
-  context.shadowBlur = isActive ? 18 * pulse : 5;
+  context.shadowBlur = isActive ? 18 * pulse : pattern.flashOn ? 7 : 2;
   roundedRect(-17, -25, 34, 50, 6);
   context.fillStyle = "#0a1c29";
   context.fill();
@@ -480,17 +552,22 @@ function drawStroboscope(array, target, index) {
   context.fill();
   for (let light = 0; light < 3; light += 1) {
     const lightY = -11 + light * 11;
+    const selected = pattern.slot === 3 || pattern.slot === light;
+    const illuminated = selected && pattern.flashOn;
     context.beginPath();
     context.arc(0, lightY, 3.2, 0, Math.PI * 2);
-    context.fillStyle = isActive
-      ? `rgba(119, 255, 255, ${pulse})`
-      : light === index ? "#75bbd0" : "#426273";
+    context.fillStyle = illuminated
+      ? isActive ? `rgba(171, 255, 255, ${pulse})` : "#8cecff"
+      : "#385568";
+    context.shadowColor = "#7affff";
+    context.shadowBlur = illuminated ? 8 : 0;
     context.fill();
+    context.shadowBlur = 0;
   }
-  context.fillStyle = isActive ? "#aaffff" : "#79aabc";
+  context.fillStyle = array.aligned ? "#c4ffff" : isActive ? "#aaffff" : "#79aabc";
   context.font = "600 6px system-ui, sans-serif";
   context.textAlign = "center";
-  context.fillText(index === 0 ? "L" : "R", 0, 34);
+  context.fillText(array.aligned ? "LOCK" : pattern.slot === 3 ? "SYNC" : index === 0 ? "L" : "R", 0, 34);
   context.restore();
 }
 
@@ -541,6 +618,56 @@ function drawShutterDisc(disc) {
   context.strokeStyle = "#d6ffff";
   context.lineWidth = 1;
   context.stroke();
+  context.restore();
+}
+
+function drawFreezeEffect() {
+  const effect = gameState.freezeEffect;
+  if (effect.activeUntil <= gameState.elapsedTime) {
+    return;
+  }
+
+  const age = Math.max(0, gameState.elapsedTime - effect.startedAt);
+  const remaining = Math.max(
+    0,
+    (effect.activeUntil - gameState.elapsedTime) /
+      (effect.activeUntil - effect.startedAt)
+  );
+  const maxRadius = Math.max(gameState.width, gameState.height) * 0.9;
+
+  context.save();
+  context.fillStyle = `rgba(94, 218, 255, ${0.1 * remaining})`;
+  context.fillRect(0, 0, gameState.width, gameState.height);
+
+  for (let ring = 0; ring < 2; ring += 1) {
+    const progress = (age / 1.35 + ring * 0.5) % 1;
+
+    context.beginPath();
+    context.arc(effect.x, effect.y, 12 + maxRadius * progress, 0, Math.PI * 2);
+    context.strokeStyle = `rgba(159, 249, 255, ${(1 - progress) * 0.78 * remaining})`;
+    context.lineWidth = 2 + (1 - progress) * 3;
+    context.shadowColor = "#8ffaff";
+    context.shadowBlur = 12;
+    context.stroke();
+    context.shadowBlur = 0;
+  }
+
+  roundedRect(3, 3, gameState.width - 6, gameState.height - 6, 12);
+  context.strokeStyle = `rgba(151, 252, 255, ${0.6 * remaining})`;
+  context.lineWidth = 2;
+  context.stroke();
+
+  for (let flake = 0; flake < 16; flake += 1) {
+    const angle = flake * 2.4;
+    const distance = (age * 115 + flake * 41) % maxRadius;
+    const x = effect.x + Math.cos(angle) * distance;
+    const y = effect.y + Math.sin(angle) * distance;
+    if (x < 0 || x > gameState.width || y < 0 || y > gameState.height) {
+      continue;
+    }
+    context.fillStyle = `rgba(214, 255, 255, ${0.45 * remaining})`;
+    context.fillRect(x, y, 2, 2);
+  }
   context.restore();
 }
 
@@ -800,6 +927,7 @@ function render() {
   }
 
   drawPlayer();
+  drawFreezeEffect();
 }
 
 function gameLoop(timestamp) {

@@ -232,6 +232,7 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 12px;
   padding: 12px 14px;
   border: 1px solid rgba(112, 244, 227, 0.55);
@@ -263,6 +264,32 @@ body {
 .completion-banner .completion-unlock {
   flex: 0 0 auto;
   color: #70f4e3;
+}
+
+.completion-action {
+  padding: 7px 10px;
+  border: 1px solid #67e9d8;
+  border-radius: 5px;
+  background: #123d48;
+  color: #d7fffb;
+  font: inherit;
+  font-size: 0.65rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  cursor: pointer;
+}
+
+.completion-action:hover:not(:disabled),
+.completion-action:focus-visible {
+  background: #1b5861;
+  outline: 2px solid #93fff0;
+  outline-offset: 2px;
+}
+
+.completion-action:disabled {
+  border-color: #355360;
+  color: #7195a3;
+  cursor: not-allowed;
 }
 
 .controls-panel {

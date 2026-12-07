@@ -13,9 +13,9 @@
     <header class="game-header">
       <div>
         <h1>Cryogenic Storage Vault</h1>
-        <p>TRAINING BAY <span aria-hidden="true">·</span> SYSTEMS ONLINE</p>
+        <p id="header-bay-label">TRAINING BAY <span aria-hidden="true">·</span> SYSTEMS ONLINE</p>
       </div>
-      <span class="header-phase">LEVEL 01 <span aria-hidden="true">/</span> TUTORIAL ROOM</span>
+      <span id="header-level-label" class="header-phase">LEVEL 01 <span aria-hidden="true">/</span> TUTORIAL ROOM</span>
     </header>
 
     <section class="game-hud" aria-label="Tutorial status and controls">
@@ -29,7 +29,7 @@
         <article class="hud-card">
           <span class="hud-label">GEAR MECHANISM</span>
           <strong id="hud-gear-state" class="hud-status" data-state="spinning">SPINNING</strong>
-          <small>TWO GEARS · DIFFERENT SPEEDS</small>
+          <small id="hud-gear-detail">TWO GEARS · DIFFERENT SPEEDS</small>
         </article>
 
         <article class="hud-card">
@@ -53,7 +53,7 @@
 
       <div class="hud-progress">
         <div class="progress-heading">
-          <strong>LEVEL 01 <span aria-hidden="true">·</span> SHUTTER TRAINING</strong>
+          <strong id="hud-level-heading">LEVEL 01 <span aria-hidden="true">·</span> SHUTTER TRAINING</strong>
           <span id="hud-progress-label">0 / 3</span>
         </div>
         <progress id="hud-level-progress" max="3" value="0" aria-label="Tutorial objectives completed">0 of 3</progress>
@@ -71,6 +71,7 @@
           <span>Both required gears frozen in sync.</span>
         </div>
         <strong class="completion-unlock">LEVEL 02 UNLOCKED</strong>
+        <button id="enter-level-2" class="completion-action" type="button" disabled>ENTER LEVEL 02</button>
       </div>
 
       <div class="controls-panel" aria-label="Keyboard controls">

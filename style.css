@@ -216,6 +216,13 @@ body {
   letter-spacing: 0.07em;
 }
 
+.tutorial-instructions {
+  margin: 0;
+  color: #b7d0d9;
+  font-size: 0.7rem;
+  line-height: 1.45;
+}
+
 .controls-panel {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -311,7 +318,7 @@ kbd {
 
 @media (min-width: 900px) {
   .controls-panel {
-    grid-template-columns: repeat(6, minmax(0, 1fr));
+    grid-template-columns: repeat(4, minmax(0, 1fr));
     align-items: center;
   }
 

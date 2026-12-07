@@ -8,13 +8,33 @@ const gameState = {
   lastFrameTime: 0,
   running: true,
   keys: new Set(),
+  jumpQueued: false,
+  interactQueued: false,
+  chamberOpen: false,
   player: {
     x: 0,
     y: 0,
-    size: 32,
-    speed: 240
+    width: 26,
+    height: 40,
+    velocityX: 0,
+    velocityY: 0,
+    grounded: false,
+    facing: 1,
+    walkTime: 0
   }
 };
+
+function getPlatforms() {
+  return [
+    { x: gameState.width * 0.12, y: gameState.height * 0.58, width: gameState.width * 0.34 },
+    { x: gameState.width * 0.57, y: gameState.height * 0.51, width: gameState.width * 0.31 },
+    { x: gameState.width * 0.27, y: gameState.height * 0.72, width: gameState.width * 0.46 }
+  ];
+}
+
+function getFloorY() {
+  return gameState.height * 0.82;
+}
 
 function resizeCanvas() {
   const bounds = canvas.getBoundingClientRect();
@@ -26,36 +46,93 @@ function resizeCanvas() {
   canvas.height = Math.round(bounds.height * pixelRatio);
   context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
 
-  gameState.player.x = Math.min(
-    Math.max(gameState.player.x, 0),
-    Math.max(0, gameState.width - gameState.player.size)
+  gameState.player.x = Math.max(
+    0,
+    Math.min(gameState.player.x, gameState.width - gameState.player.width)
   );
   gameState.player.y = Math.min(
-    Math.max(gameState.player.y, 0),
-    Math.max(0, gameState.height - gameState.player.size)
+    gameState.player.y,
+    getFloorY() - gameState.player.height
   );
 }
 
 function update(deltaTime) {
+  const player = gameState.player;
   const horizontal =
     Number(gameState.keys.has("ArrowRight") || gameState.keys.has("d")) -
     Number(gameState.keys.has("ArrowLeft") || gameState.keys.has("a"));
-  const vertical =
-    Number(gameState.keys.has("ArrowDown") || gameState.keys.has("s")) -
-    Number(gameState.keys.has("ArrowUp") || gameState.keys.has("w"));
-  const magnitude = Math.hypot(horizontal, vertical) || 1;
-  const movement = gameState.player.speed * deltaTime / magnitude;
 
-  gameState.player.x += horizontal * movement;
-  gameState.player.y += vertical * movement;
-  gameState.player.x = Math.max(
-    0,
-    Math.min(gameState.player.x, gameState.width - gameState.player.size)
-  );
-  gameState.player.y = Math.max(
-    0,
-    Math.min(gameState.player.y, gameState.height - gameState.player.size)
-  );
+  if (horizontal !== 0) {
+    player.velocityX += horizontal * 1500 * deltaTime;
+    player.velocityX = Math.max(-230, Math.min(player.velocityX, 230));
+    player.facing = horizontal;
+  } else {
+    const friction = 1900 * deltaTime;
+    player.velocityX = Math.abs(player.velocityX) <= friction
+      ? 0
+      : player.velocityX - Math.sign(player.velocityX) * friction;
+  }
+
+  if (gameState.jumpQueued && player.grounded) {
+    player.velocityY = -790;
+    player.grounded = false;
+  }
+  gameState.jumpQueued = false;
+
+  if (gameState.interactQueued) {
+    const doorX = gameState.width * 0.42;
+    const doorY = gameState.height * 0.43;
+    const playerX = player.x + player.width / 2;
+    const playerY = player.y + player.height / 2;
+    if (Math.hypot(playerX - doorX, playerY - doorY) < Math.min(gameState.width * 0.2, 72) + 32) {
+      gameState.chamberOpen = !gameState.chamberOpen;
+    }
+  }
+  gameState.interactQueued = false;
+
+  player.x += player.velocityX * deltaTime;
+  if (player.x < 0) {
+    player.x = 0;
+    player.velocityX = 0;
+  } else if (player.x + player.width > gameState.width) {
+    player.x = gameState.width - player.width;
+    player.velocityX = 0;
+  }
+
+  const previousBottom = player.y + player.height;
+  player.velocityY = Math.min(player.velocityY + 1550 * deltaTime, 900);
+  player.y += player.velocityY * deltaTime;
+  player.grounded = false;
+
+  if (player.velocityY >= 0) {
+    const surfaces = getPlatforms()
+      .concat({ x: 0, y: getFloorY(), width: gameState.width })
+      .sort((first, second) => first.y - second.y);
+    for (const surface of surfaces) {
+      const overlaps = player.x + player.width > surface.x &&
+        player.x < surface.x + surface.width;
+      const crossedSurface = previousBottom <= surface.y + 1 &&
+        player.y + player.height >= surface.y;
+      if (overlaps && crossedSurface) {
+        player.y = surface.y - player.height;
+        player.velocityY = 0;
+        player.grounded = true;
+        break;
+      }
+    }
+  }
+
+  if (player.y < 0) {
+    player.y = 0;
+    player.velocityY = 0;
+  }
+
+  if (player.grounded && Math.abs(player.velocityX) > 8) {
+    player.walkTime += deltaTime * 11;
+  } else if (player.grounded) {
+    player.walkTime = 0;
+  }
+
   gameState.elapsedTime += deltaTime;
 }
 
@@ -170,29 +247,93 @@ function drawFrostConsole() {
 }
 
 function drawPlayer() {
-  const { x, y, size } = gameState.player;
+  const player = gameState.player;
+  const centerX = player.x + player.width / 2;
+  const bob = player.grounded && Math.abs(player.velocityX) < 8
+    ? Math.sin(gameState.elapsedTime * 3) * 1.2
+    : 0;
+  const stride = player.grounded
+    ? Math.sin(player.walkTime) * Math.min(5, Math.abs(player.velocityX) / 45)
+    : 0;
 
-  context.shadowColor = "#54f4ff";
-  context.shadowBlur = 20;
-  roundedRect(x, y, size, size, 8);
-  const gradient = context.createLinearGradient(x, y, x + size, y + size);
-  gradient.addColorStop(0, "#d8ffff");
-  gradient.addColorStop(0.45, "#69e9f4");
-  gradient.addColorStop(1, "#258bad");
-  context.fillStyle = gradient;
+  context.save();
+  context.globalAlpha = player.grounded ? 0.24 : 0.12;
+  context.fillStyle = "#50e4f5";
+  context.beginPath();
+  context.ellipse(
+    centerX,
+    player.y + player.height + 2,
+    player.width * (player.grounded ? 0.7 : 0.42),
+    4,
+    0,
+    0,
+    Math.PI * 2
+  );
+  context.fill();
+  context.restore();
+
+  context.save();
+  context.translate(centerX, player.y + player.height / 2 + bob);
+  context.scale(player.facing, 1);
+
+  const bodyGradient = context.createLinearGradient(-10, -5, 9, 18);
+  bodyGradient.addColorStop(0, "#d5ffff");
+  bodyGradient.addColorStop(0.42, "#66d9e8");
+  bodyGradient.addColorStop(1, "#276b88");
+  context.shadowColor = "#52ecff";
+  context.shadowBlur = 14;
+  roundedRect(-9, -5, 18, 22, 6);
+  context.fillStyle = bodyGradient;
   context.fill();
   context.shadowBlur = 0;
-  context.strokeStyle = "#d5ffff";
+  context.strokeStyle = "#c9ffff";
   context.lineWidth = 1;
   context.stroke();
 
-  context.fillStyle = "rgba(5, 31, 47, 0.8)";
-  roundedRect(x + size * 0.25, y + size * 0.25, size * 0.5, size * 0.5, 4);
+  context.fillStyle = "#163c52";
+  roundedRect(-6, 1, 12, 8, 3);
   context.fill();
-  context.fillStyle = "#c8ffff";
+  context.fillStyle = "#8ffbff";
+  context.fillRect(-2, 4, 4, 2);
+
+  context.strokeStyle = "#a8f8ff";
+  context.lineWidth = 4;
+  context.lineCap = "round";
   context.beginPath();
-  context.arc(x + size / 2, y + size / 2, size * 0.1, 0, Math.PI * 2);
+  context.moveTo(-5, 17);
+  context.lineTo(-5 - stride, 20);
+  context.moveTo(5, 17);
+  context.lineTo(5 + stride, 20);
+  context.stroke();
+
+  context.strokeStyle = "#28546b";
+  context.lineWidth = 3;
+  context.beginPath();
+  context.moveTo(-8, 0);
+  context.lineTo(-11, 8);
+  context.moveTo(8, 0);
+  context.lineTo(11, 7);
+  context.stroke();
+
+  context.shadowColor = "#8cfaff";
+  context.shadowBlur = 8;
+  context.beginPath();
+  context.arc(0, -11, 8, 0, Math.PI * 2);
+  context.fillStyle = "#bdfbff";
   context.fill();
+  context.shadowBlur = 0;
+  context.strokeStyle = "#e6ffff";
+  context.lineWidth = 1;
+  context.stroke();
+  context.beginPath();
+  context.ellipse(2, -11, 4.5, 5, 0, -0.5, Math.PI * 1.5);
+  context.fillStyle = "#1b536a";
+  context.fill();
+  context.fillStyle = "#b5ffff";
+  context.beginPath();
+  context.arc(3, -12, 1.2, 0, Math.PI * 2);
+  context.fill();
+  context.restore();
 }
 
 function render() {
@@ -282,29 +423,55 @@ function render() {
   const doorRadius = Math.min(width * 0.2, 72);
   context.beginPath();
   context.arc(doorX, doorY, doorRadius, 0, Math.PI * 2);
-  context.fillStyle = "rgba(8, 24, 37, 0.55)";
+  context.fillStyle = gameState.chamberOpen
+    ? "rgba(26, 91, 111, 0.62)"
+    : "rgba(8, 24, 37, 0.55)";
   context.fill();
-  context.strokeStyle = "rgba(109, 217, 239, 0.28)";
-  context.lineWidth = 8;
+  context.strokeStyle = gameState.chamberOpen
+    ? "rgba(106, 246, 255, 0.8)"
+    : "rgba(109, 217, 239, 0.28)";
+  context.lineWidth = gameState.chamberOpen ? 10 : 8;
   context.stroke();
   context.beginPath();
   context.arc(doorX, doorY, doorRadius - 12, 0, Math.PI * 2);
   context.strokeStyle = "rgba(170, 243, 250, 0.14)";
   context.lineWidth = 2;
   context.stroke();
-  context.fillStyle = "rgba(180, 246, 255, 0.5)";
+  context.fillStyle = gameState.chamberOpen ? "#b7fbff" : "rgba(180, 246, 255, 0.5)";
   context.font = "600 8px system-ui, sans-serif";
   context.textAlign = "center";
   context.letterSpacing = "1px";
-  context.fillText("CRYO CHAMBER", doorX, doorY + 3);
+  context.fillText(gameState.chamberOpen ? "CHAMBER OPEN" : "CRYO CHAMBER", doorX, doorY + 3);
   context.textAlign = "left";
   context.letterSpacing = "0px";
 
+  const playerCenterX = gameState.player.x + gameState.player.width / 2;
+  const playerCenterY = gameState.player.y + gameState.player.height / 2;
+  const canInteract = Math.hypot(playerCenterX - doorX, playerCenterY - doorY) < doorRadius + 32;
+  if (canInteract) {
+    context.fillStyle = "rgba(4, 20, 32, 0.9)";
+    roundedRect(doorX - 58, doorY + doorRadius + 12, 116, 17, 5);
+    context.fill();
+    context.strokeStyle = "rgba(101, 229, 248, 0.55)";
+    context.lineWidth = 1;
+    context.stroke();
+    context.fillStyle = "#bafaff";
+    context.font = "600 8px system-ui, sans-serif";
+    context.textAlign = "center";
+    context.fillText(
+      gameState.chamberOpen ? "E  CLOSE CHAMBER" : "E  OPEN CHAMBER",
+      doorX,
+      doorY + doorRadius + 23
+    );
+    context.textAlign = "left";
+  }
+
   drawFrostConsole();
 
-  drawPlatform(width * 0.12, height * 0.58, width * 0.34, 15);
-  drawPlatform(width * 0.57, height * 0.51, width * 0.31, 15);
-  drawPlatform(width * 0.27, height * 0.72, width * 0.46, 18);
+  const platforms = getPlatforms();
+  drawPlatform(platforms[0].x, platforms[0].y, platforms[0].width, 15);
+  drawPlatform(platforms[1].x, platforms[1].y, platforms[1].width, 15);
+  drawPlatform(platforms[2].x, platforms[2].y, platforms[2].width, 18);
 
   const floorY = height * 0.82;
   const floorGradient = context.createLinearGradient(0, floorY, 0, height);
@@ -343,21 +510,28 @@ function gameLoop(timestamp) {
   window.requestAnimationFrame(gameLoop);
 }
 
-const movementKeys = new Set([
+const controlKeys = new Set([
   "ArrowUp",
-  "ArrowDown",
   "ArrowLeft",
   "ArrowRight",
   "w",
   "a",
-  "s",
-  "d"
+  "d",
+  " ",
+  "e"
 ]);
+const jumpKeys = new Set(["ArrowUp", "w", " "]);
 
 window.addEventListener("keydown", (event) => {
   const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
-  if (movementKeys.has(key)) {
+  if (controlKeys.has(key)) {
     event.preventDefault();
+    if (!gameState.keys.has(key) && jumpKeys.has(key)) {
+      gameState.jumpQueued = true;
+    }
+    if (!gameState.keys.has(key) && key === "e") {
+      gameState.interactQueued = true;
+    }
     gameState.keys.add(key);
   }
 });
@@ -369,10 +543,13 @@ window.addEventListener("keyup", (event) => {
 
 window.addEventListener("blur", () => {
   gameState.keys.clear();
+  gameState.jumpQueued = false;
+  gameState.interactQueued = false;
 });
 window.addEventListener("resize", resizeCanvas);
 
 resizeCanvas();
-gameState.player.x = (gameState.width - gameState.player.size) / 2;
-gameState.player.y = (gameState.height - gameState.player.size) / 2;
+gameState.player.x = gameState.width * 0.16;
+gameState.player.y = getFloorY() - gameState.player.height;
+gameState.player.grounded = true;
 window.requestAnimationFrame(gameLoop);

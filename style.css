@@ -71,4 +71,9 @@ body {
     flex-direction: column;
     gap: 6px;
   }
+
+  .game-header p {
+    font-size: 0.62rem;
+    letter-spacing: 0.08em;
+  }
 }

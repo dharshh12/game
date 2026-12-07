@@ -10,7 +10,15 @@ const gameState = {
   keys: new Set(),
   jumpQueued: false,
   interactQueued: false,
+  launchQueued: false,
   chamberOpen: false,
+  discs: [],
+  stroboscopes: [
+    { side: "left", activeUntil: 0 },
+    { side: "right", activeUntil: 0 }
+  ],
+  statusMessage: "",
+  statusUntil: 0,
   player: {
     x: 0,
     y: 0,
@@ -36,6 +44,138 @@ function getFloorY() {
   return gameState.height * 0.82;
 }
 
+function getStroboscopePositions() {
+  const wallInset = Math.max(14, gameState.width * 0.055);
+  const y = getFloorY() - 28;
+  return [
+    { x: wallInset + 34, y, radius: 17 },
+    { x: gameState.width - wallInset - 34, y, radius: 17 }
+  ];
+}
+
+function showStatus(message) {
+  gameState.statusMessage = message;
+  gameState.statusUntil = gameState.elapsedTime + 2;
+}
+
+function launchNearestDisc() {
+  const player = gameState.player;
+  const playerCenterX = player.x + player.width / 2;
+  const playerCenterY = player.y + player.height / 2;
+  const availableDiscs = gameState.discs.filter((disc) => disc.state === "idle");
+  let nearestDisc = null;
+  let nearestDistance = Infinity;
+
+  for (const disc of availableDiscs) {
+    const distance = Math.hypot(disc.x - playerCenterX, disc.y - playerCenterY);
+    if (distance < nearestDistance) {
+      nearestDisc = disc;
+      nearestDistance = distance;
+    }
+  }
+
+  if (!nearestDisc || nearestDistance > 82) {
+    showStatus("MOVE CLOSER TO A SHUTTER DISC");
+    return;
+  }
+
+  const targetIndex = player.facing < 0 ? 0 : 1;
+  const target = getStroboscopePositions()[targetIndex];
+  const deltaX = target.x - nearestDisc.x;
+  const deltaY = target.y - nearestDisc.y;
+  const distance = Math.hypot(deltaX, deltaY) || 1;
+  const launchSpeed = 420;
+
+  nearestDisc.state = "flying";
+  nearestDisc.originX = nearestDisc.x;
+  nearestDisc.originY = nearestDisc.y;
+  nearestDisc.targetIndex = targetIndex;
+  nearestDisc.flightTime = 0;
+  nearestDisc.velocityX = deltaX / distance * launchSpeed;
+  nearestDisc.velocityY = deltaY / distance * launchSpeed;
+  showStatus(`DISC LAUNCHED - ${targetIndex === 0 ? "LEFT" : "RIGHT"} ARRAY`);
+}
+
+function updateDiscs(deltaTime) {
+  const surfaces = getPlatforms()
+    .concat({ x: 0, y: getFloorY(), width: gameState.width })
+    .sort((first, second) => first.y - second.y);
+  const wallInset = Math.max(14, gameState.width * 0.055);
+
+  for (const disc of gameState.discs) {
+    if (disc.state === "flying") {
+      disc.x += disc.velocityX * deltaTime;
+      disc.y += disc.velocityY * deltaTime;
+      disc.angle += 16 * deltaTime;
+      disc.flightTime += deltaTime;
+
+      const target = getStroboscopePositions()[disc.targetIndex];
+      if (Math.hypot(disc.x - target.x, disc.y - target.y) <= target.radius + disc.radius) {
+        gameState.stroboscopes[disc.targetIndex].activeUntil = gameState.elapsedTime + 6;
+        disc.state = "returning";
+        showStatus(`${disc.targetIndex === 0 ? "LEFT" : "RIGHT"} FROST ARRAY CHARGED`);
+      } else if (disc.flightTime > 2.5) {
+        disc.state = "returning";
+      }
+    } else if (disc.state === "returning") {
+      const deltaX = disc.originX - disc.x;
+      const deltaY = disc.originY - disc.y;
+      const distance = Math.hypot(deltaX, deltaY);
+      const returnStep = 460 * deltaTime;
+
+      if (distance <= returnStep) {
+        disc.x = disc.originX;
+        disc.y = disc.originY;
+        disc.velocityX = 0;
+        disc.velocityY = 0;
+        disc.state = "idle";
+        disc.grounded = true;
+      } else {
+        disc.x += deltaX / distance * returnStep;
+        disc.y += deltaY / distance * returnStep;
+        disc.angle += 14 * deltaTime;
+      }
+    } else {
+      const previousBottom = disc.y + disc.radius;
+      const minX = wallInset + disc.radius;
+      const maxX = gameState.width - wallInset - disc.radius;
+
+      disc.x += disc.velocityX * deltaTime;
+      if (disc.x < minX || disc.x > maxX) {
+        disc.x = Math.max(minX, Math.min(disc.x, maxX));
+        disc.velocityX = 0;
+      }
+
+      disc.velocityY = Math.min(disc.velocityY + 1350 * deltaTime, 900);
+      disc.y += disc.velocityY * deltaTime;
+      disc.grounded = false;
+
+      if (disc.velocityY >= 0) {
+        for (const surface of surfaces) {
+          const overlaps = disc.x + disc.radius > surface.x &&
+            disc.x - disc.radius < surface.x + surface.width;
+          const crossedSurface = previousBottom <= surface.y + 1 &&
+            disc.y + disc.radius >= surface.y;
+          if (overlaps && crossedSurface) {
+            disc.y = surface.y - disc.radius;
+            disc.velocityY = 0;
+            disc.grounded = true;
+            break;
+          }
+        }
+      }
+
+      if (disc.grounded) {
+        const friction = 720 * deltaTime;
+        disc.velocityX = Math.abs(disc.velocityX) <= friction
+          ? 0
+          : disc.velocityX - Math.sign(disc.velocityX) * friction;
+      }
+      disc.angle += disc.velocityX / disc.radius * deltaTime;
+    }
+  }
+}
+
 function resizeCanvas() {
   const bounds = canvas.getBoundingClientRect();
   const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
@@ -54,6 +194,12 @@ function resizeCanvas() {
     gameState.player.y,
     getFloorY() - gameState.player.height
   );
+  for (const disc of gameState.discs) {
+    disc.x = Math.max(disc.radius, Math.min(disc.x, gameState.width - disc.radius));
+    if (disc.state === "idle" && disc.grounded) {
+      disc.y = getFloorY() - disc.radius;
+    }
+  }
 }
 
 function update(deltaTime) {
@@ -90,6 +236,11 @@ function update(deltaTime) {
   }
   gameState.interactQueued = false;
 
+  if (gameState.launchQueued) {
+    launchNearestDisc();
+  }
+  gameState.launchQueued = false;
+
   player.x += player.velocityX * deltaTime;
   if (player.x < 0) {
     player.x = 0;
@@ -97,6 +248,26 @@ function update(deltaTime) {
   } else if (player.x + player.width > gameState.width) {
     player.x = gameState.width - player.width;
     player.velocityX = 0;
+  }
+
+  for (const disc of gameState.discs) {
+    if (disc.state !== "idle" || Math.abs(player.velocityX) < 1) {
+      continue;
+    }
+
+    const verticalOverlap = player.y + player.height > disc.y - disc.radius &&
+      player.y < disc.y + disc.radius;
+    const horizontalOverlap = player.x + player.width > disc.x - disc.radius &&
+      player.x < disc.x + disc.radius;
+    if (verticalOverlap && horizontalOverlap) {
+      const direction = Math.sign(player.velocityX);
+      disc.velocityX = direction * Math.max(130, Math.abs(player.velocityX) * 1.1);
+      player.x = direction > 0
+        ? disc.x - disc.radius - player.width
+        : disc.x + disc.radius;
+      player.velocityX = 0;
+      player.x = Math.max(0, Math.min(player.x, gameState.width - player.width));
+    }
   }
 
   const previousBottom = player.y + player.height;
@@ -133,6 +304,7 @@ function update(deltaTime) {
     player.walkTime = 0;
   }
 
+  updateDiscs(deltaTime);
   gameState.elapsedTime += deltaTime;
 }
 
@@ -244,6 +416,132 @@ function drawFrostConsole() {
   context.textAlign = "right";
   context.fillText("98.6%", x + 106, y + 98);
   context.textAlign = "left";
+}
+
+function drawShutterPanel() {
+  const x = 12;
+  const y = 104;
+  const width = Math.min(140, gameState.width - 24);
+  const activeCount = gameState.stroboscopes.filter(
+    (array) => array.activeUntil > gameState.elapsedTime
+  ).length;
+
+  roundedRect(x, y, width, 112, 8);
+  context.fillStyle = "rgba(5, 23, 36, 0.94)";
+  context.fill();
+  context.strokeStyle = "rgba(71, 218, 245, 0.55)";
+  context.lineWidth = 1;
+  context.stroke();
+
+  context.fillStyle = "#75dff0";
+  context.font = "600 8px system-ui, sans-serif";
+  context.letterSpacing = "1px";
+  context.fillText("SHUTTER SYSTEM", x + 10, y + 17);
+  context.letterSpacing = "0px";
+  context.fillStyle = "#b5dce7";
+  context.font = "8px system-ui, sans-serif";
+  context.fillText("PUSH DISC TO MOVE", x + 10, y + 38);
+  context.fillText("FACE ARRAY  +  F", x + 10, y + 52);
+
+  context.fillStyle = "#6b95a5";
+  context.font = "600 7px system-ui, sans-serif";
+  context.letterSpacing = "0.7px";
+  context.fillText(`ARRAYS ONLINE  ${activeCount}/2`, x + 10, y + 72);
+  context.letterSpacing = "0px";
+  if (gameState.statusUntil > gameState.elapsedTime) {
+    context.fillStyle = "#9ff8ff";
+    context.font = "600 7px system-ui, sans-serif";
+    context.fillText(gameState.statusMessage, x + 10, y + 96, width - 18);
+  } else {
+    context.fillStyle = "#6b95a5";
+    context.font = "7px system-ui, sans-serif";
+    context.fillText("L / R ARRAYS", x + 10, y + 96);
+  }
+}
+
+function drawStroboscope(array, target, index) {
+  const isActive = array.activeUntil > gameState.elapsedTime;
+  const pulse = isActive ? 0.7 + Math.sin(gameState.elapsedTime * 12) * 0.3 : 0.35;
+
+  context.save();
+  context.translate(target.x, target.y);
+  context.shadowColor = isActive ? "#7affff" : "#3887a1";
+  context.shadowBlur = isActive ? 18 * pulse : 5;
+  roundedRect(-17, -25, 34, 50, 6);
+  context.fillStyle = "#0a1c29";
+  context.fill();
+  context.shadowBlur = 0;
+  context.strokeStyle = isActive ? "#9affff" : "#47778a";
+  context.lineWidth = 1.5;
+  context.stroke();
+
+  context.fillStyle = "#234656";
+  roundedRect(-11, -18, 22, 36, 4);
+  context.fill();
+  for (let light = 0; light < 3; light += 1) {
+    const lightY = -11 + light * 11;
+    context.beginPath();
+    context.arc(0, lightY, 3.2, 0, Math.PI * 2);
+    context.fillStyle = isActive
+      ? `rgba(119, 255, 255, ${pulse})`
+      : light === index ? "#75bbd0" : "#426273";
+    context.fill();
+  }
+  context.fillStyle = isActive ? "#aaffff" : "#79aabc";
+  context.font = "600 6px system-ui, sans-serif";
+  context.textAlign = "center";
+  context.fillText(index === 0 ? "L" : "R", 0, 34);
+  context.restore();
+}
+
+function drawShutterDisc(disc) {
+  context.save();
+  context.translate(disc.x, disc.y);
+  context.rotate(disc.angle);
+  context.shadowColor = disc.state === "flying" ? "#8cffff" : "#43d9f0";
+  context.shadowBlur = disc.state === "flying" ? 22 : 8;
+
+  const metal = context.createRadialGradient(-5, -6, 2, 0, 0, disc.radius);
+  metal.addColorStop(0, "#e1fbff");
+  metal.addColorStop(0.35, "#81b8c8");
+  metal.addColorStop(0.72, "#315d70");
+  metal.addColorStop(1, "#102838");
+  context.beginPath();
+  context.arc(0, 0, disc.radius, 0, Math.PI * 2);
+  context.fillStyle = metal;
+  context.fill();
+  context.strokeStyle = disc.state === "flying" ? "#c9ffff" : "#8bc8d8";
+  context.lineWidth = 2;
+  context.stroke();
+  context.shadowBlur = 0;
+
+  context.beginPath();
+  context.arc(0, 0, disc.radius * 0.72, 0, Math.PI * 2);
+  context.strokeStyle = "rgba(11, 42, 59, 0.85)";
+  context.lineWidth = 2;
+  context.stroke();
+
+  for (let blade = 0; blade < 3; blade += 1) {
+    context.save();
+    context.rotate(blade * Math.PI * 2 / 3);
+    context.beginPath();
+    context.moveTo(0, -3);
+    context.lineTo(disc.radius * 0.62, -disc.radius * 0.36);
+    context.lineTo(disc.radius * 0.46, 1);
+    context.closePath();
+    context.fillStyle = disc.state === "flying" ? "#c9ffff" : "#9ed5e0";
+    context.fill();
+    context.restore();
+  }
+
+  context.beginPath();
+  context.arc(0, 0, 4, 0, Math.PI * 2);
+  context.fillStyle = "#1a5268";
+  context.fill();
+  context.strokeStyle = "#d6ffff";
+  context.lineWidth = 1;
+  context.stroke();
+  context.restore();
 }
 
 function drawPlayer() {
@@ -467,6 +765,7 @@ function render() {
   }
 
   drawFrostConsole();
+  drawShutterPanel();
 
   const platforms = getPlatforms();
   drawPlatform(platforms[0].x, platforms[0].y, platforms[0].width, 15);
@@ -492,6 +791,14 @@ function render() {
   }
   context.stroke();
 
+  const stroboscopePositions = getStroboscopePositions();
+  gameState.stroboscopes.forEach((array, index) => {
+    drawStroboscope(array, stroboscopePositions[index], index);
+  });
+  for (const disc of gameState.discs) {
+    drawShutterDisc(disc);
+  }
+
   drawPlayer();
 }
 
@@ -510,6 +817,23 @@ function gameLoop(timestamp) {
   window.requestAnimationFrame(gameLoop);
 }
 
+function createShutterDisc(xRatio, angle) {
+  return {
+    x: gameState.width * xRatio,
+    y: getFloorY() - 18,
+    radius: 18,
+    velocityX: 0,
+    velocityY: 0,
+    angle,
+    state: "idle",
+    grounded: true,
+    originX: 0,
+    originY: 0,
+    targetIndex: -1,
+    flightTime: 0
+  };
+}
+
 const controlKeys = new Set([
   "ArrowUp",
   "ArrowLeft",
@@ -518,7 +842,8 @@ const controlKeys = new Set([
   "a",
   "d",
   " ",
-  "e"
+  "e",
+  "f"
 ]);
 const jumpKeys = new Set(["ArrowUp", "w", " "]);
 
@@ -531,6 +856,9 @@ window.addEventListener("keydown", (event) => {
     }
     if (!gameState.keys.has(key) && key === "e") {
       gameState.interactQueued = true;
+    }
+    if (!gameState.keys.has(key) && key === "f") {
+      gameState.launchQueued = true;
     }
     gameState.keys.add(key);
   }
@@ -545,10 +873,15 @@ window.addEventListener("blur", () => {
   gameState.keys.clear();
   gameState.jumpQueued = false;
   gameState.interactQueued = false;
+  gameState.launchQueued = false;
 });
 window.addEventListener("resize", resizeCanvas);
 
 resizeCanvas();
+gameState.discs = [
+  createShutterDisc(0.36, 0.2),
+  createShutterDisc(0.64, -0.25)
+];
 gameState.player.x = gameState.width * 0.16;
 gameState.player.y = getFloorY() - gameState.player.height;
 gameState.player.grounded = true;

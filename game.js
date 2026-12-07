@@ -1,5 +1,6 @@
 const canvas = document.querySelector("#game-canvas");
 const context = canvas.getContext("2d");
+const REQUIRED_GEAR_COUNT = 2;
 const hudElements = {
   playerState: document.querySelector("#hud-player-state"),
   playerDetail: document.querySelector("#hud-player-detail"),
@@ -14,7 +15,8 @@ const hudElements = {
   crossingProgress: document.querySelector("#hud-crossing-progress"),
   fractureState: document.querySelector("#hud-fracture-state"),
   fractureDetail: document.querySelector("#hud-fracture-detail"),
-  instructions: document.querySelector("#hud-tutorial-instructions")
+  instructions: document.querySelector("#hud-tutorial-instructions"),
+  completion: document.querySelector("#level-completion")
 };
 
 const gameState = {
@@ -39,6 +41,8 @@ const gameState = {
   supplyEvents: [],
   freezeCount: 0,
   fractureCycleStartedAt: null,
+  levelComplete: false,
+  level2Unlocked: false,
   progress: {
     aligned: false,
     frozen: false,
@@ -353,6 +357,18 @@ function getGearBankState(arrayIndex) {
   return "spinning";
 }
 
+function getRequiredGearFreezeCount() {
+  return gameState.gears.filter(
+    (gear) => gear.arrayIndex === 0 && gear.state === "frozen"
+  ).length;
+}
+
+function areRequiredGearsFrozen() {
+  const requiredGears = gameState.gears.filter((gear) => gear.arrayIndex === 0);
+  return requiredGears.length === REQUIRED_GEAR_COUNT &&
+    requiredGears.every((gear) => gear.state === "frozen");
+}
+
 function getShutterState(arrayIndex) {
   const disc = gameState.discs.find(
     (item) => item.targetIndex === arrayIndex && (item.state === "flying" || item.state === "aligning")
@@ -404,30 +420,24 @@ function updateHud() {
     warning: { label: "WARNING", state: "warning", detail: "MOVE OFF THE PLATFORM" },
     danger: { label: "UNSAFE", state: "danger", detail: "STAY ON THE SAFE FLOOR" }
   }[fractureState];
-  const completed = Number(gameState.progress.aligned) +
-    Number(gameState.progress.frozen) + Number(gameState.progress.safeCrossing);
-  const total = 3;
-  const tutorialStep = !gameState.progress.aligned
-    ? "ALIGN THE SHUTTER"
-    : !gameState.progress.frozen
-      ? "WAIT FOR SYNC"
-      : gameState.progress.safeCrossing
-        ? "FRACTURE DRILL COMPLETE"
-        : fractureState === "warning"
-          ? "MOVE OFF THE PLATFORM"
-          : fractureState === "danger"
-            ? "WAIT FOR STABLE"
-            : fractureState === "stable"
-              ? "CROSS DURING STABLE"
-              : "FRACTURE DRILL ARMING";
+  const frozenGearCount = gameState.progress.frozen
+    ? REQUIRED_GEAR_COUNT
+    : getRequiredGearFreezeCount();
+  const completed = Number(gameState.progress.aligned) + frozenGearCount;
+  const total = 1 + REQUIRED_GEAR_COUNT;
+  const tutorialStep = gameState.levelComplete
+    ? "LEVEL 01 COMPLETE"
+    : !gameState.progress.aligned
+      ? "ALIGN THE SHUTTER"
+      : "WAIT FOR SYNC";
   const instructions = !gameState.progress.aligned
     ? "Walk into the shutter disc to move it. Face the array and press F to launch and align it."
     : !gameState.progress.frozen
       ? "The disc is aligned. Watch the flashing array; the SYNC pulse freezes both gears."
       : gameState.progress.safeCrossing
-        ? "You crossed safely during a stable phase. The fracture will keep cycling between safe, warning and unsafe."
+        ? "Level 01 complete. You crossed safely during a stable phase; the fracture will keep cycling."
         : fractureState === "arming"
-          ? "Shutter training complete. A fracture drill starts soon; the open floor stays safe."
+          ? "Level 01 complete. The optional fracture drill starts soon; the open floor stays safe."
           : fractureState === "warning"
             ? "Warning: leave the raised platform now. Wait on the open floor for a stable phase."
             : fractureState === "danger"
@@ -438,13 +448,18 @@ function updateHud() {
     hudElements.progress.value = completed;
   }
   setHudText(hudElements.progressLabel, `${completed} / ${total}`);
-  setHudText(hudElements.tutorialStep, tutorialStep);
+  setHudStatus(
+    hudElements.tutorialStep,
+    tutorialStep,
+    gameState.levelComplete ? "active" : "warning"
+  );
   setHudText(hudElements.alignmentProgress, `ALIGNMENT ${Number(gameState.progress.aligned)} / 1`);
-  setHudText(hudElements.freezeProgress, `GEAR FREEZE ${Number(gameState.progress.frozen)} / 1`);
-  setHudText(hudElements.crossingProgress, `SAFE CROSSING ${Number(gameState.progress.safeCrossing)} / 1`);
+  setHudText(hudElements.freezeProgress, `REQUIRED GEARS ${frozenGearCount} / ${REQUIRED_GEAR_COUNT}`);
+  setHudText(hudElements.crossingProgress, `OPTIONAL CROSSING ${Number(gameState.progress.safeCrossing)} / 1`);
   setHudStatus(hudElements.fractureState, fractureStatus.label, fractureStatus.state);
   setHudText(hudElements.fractureDetail, fractureStatus.detail);
   setHudText(hudElements.instructions, instructions);
+  hudElements.completion.hidden = !gameState.level2Unlocked;
 }
 
 function launchNearestDisc() {
@@ -530,9 +545,19 @@ function updateDiscs(deltaTime) {
         array.activeUntil = gameState.elapsedTime + 8;
         activateGearBank(disc.targetIndex);
         disc.state = "returning";
-        gameState.progress.frozen = true;
-        if (gameState.fractureCycleStartedAt === null) {
-          gameState.fractureCycleStartedAt = gameState.elapsedTime + 10;
+        const requiredGearsFrozen = areRequiredGearsFrozen();
+        if (requiredGearsFrozen && gameState.progress.aligned) {
+          gameState.progress.frozen = true;
+          if (!gameState.levelComplete) {
+            gameState.levelComplete = true;
+            gameState.level2Unlocked = true;
+            gameState.fractureCycleStartedAt = gameState.elapsedTime + 10;
+            showStatus("LEVEL 01 COMPLETE - LEVEL 02 UNLOCKED");
+          } else {
+            showStatus("SYNC LOCKED - FREEZE WAVE");
+          }
+        } else {
+          showStatus("REQUIRED GEARS NOT FROZEN - RETRY SYNC");
         }
         recordSupply(158);
         gameState.freezeCount += 1;
@@ -542,7 +567,6 @@ function updateDiscs(deltaTime) {
           x: target.x,
           y: target.y
         };
-        showStatus("SYNC LOCKED - FREEZE WAVE");
       }
     } else if (disc.state === "returning") {
       const deltaX = disc.originX - disc.x;

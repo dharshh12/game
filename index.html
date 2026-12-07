@@ -41,7 +41,7 @@
         <article class="hud-card">
           <span class="hud-label">CURRENT STEP</span>
           <strong id="hud-tutorial-step" class="hud-status" data-state="warning">ALIGN THE SHUTTER</strong>
-          <small>ALIGN · FREEZE · CROSS SAFELY</small>
+          <small>ALIGN · FREEZE BOTH GEARS</small>
         </article>
 
         <article class="hud-card">
@@ -59,10 +59,18 @@
         <progress id="hud-level-progress" max="3" value="0" aria-label="Tutorial objectives completed">0 of 3</progress>
         <div class="progress-objectives">
           <span id="hud-alignment-progress">ALIGNMENT 0 / 1</span>
-          <span id="hud-freeze-progress">GEAR FREEZE 0 / 1</span>
-          <span id="hud-crossing-progress">SAFE CROSSING 0 / 1</span>
+          <span id="hud-freeze-progress">REQUIRED GEARS 0 / 2</span>
+          <span id="hud-crossing-progress">OPTIONAL CROSSING 0 / 1</span>
         </div>
         <p id="hud-tutorial-instructions" class="tutorial-instructions">Walk into the shutter disc to move it. Face the array and press F to launch and align it.</p>
+      </div>
+
+      <div id="level-completion" class="completion-banner" role="status" aria-live="polite" hidden>
+        <div>
+          <strong>LEVEL 01 COMPLETE</strong>
+          <span>Both required gears frozen in sync.</span>
+        </div>
+        <strong class="completion-unlock">LEVEL 02 UNLOCKED</strong>
       </div>
 
       <div class="controls-panel" aria-label="Keyboard controls">

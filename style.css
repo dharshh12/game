@@ -228,6 +228,43 @@ body {
   line-height: 1.45;
 }
 
+.completion-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid rgba(112, 244, 227, 0.55);
+  border-radius: 8px;
+  background: linear-gradient(110deg, rgba(22, 89, 91, 0.82), rgba(11, 42, 55, 0.92));
+  box-shadow: 0 0 20px rgba(67, 230, 215, 0.14);
+}
+
+.completion-banner[hidden] {
+  display: none;
+}
+
+.completion-banner > div {
+  display: grid;
+  gap: 3px;
+}
+
+.completion-banner strong {
+  color: #baffef;
+  font-size: 0.72rem;
+  letter-spacing: 0.08em;
+}
+
+.completion-banner span {
+  color: #b6d6d7;
+  font-size: 0.66rem;
+}
+
+.completion-banner .completion-unlock {
+  flex: 0 0 auto;
+  color: #70f4e3;
+}
+
 .controls-panel {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

@@ -23,10 +23,11 @@ const LEVEL_4_GEAR_SPEED_MULTIPLIER = 2.65;
 const LEVEL_4_SYNC_WINDOW_PHASE = 0.28;
 const LEVEL_4_LAUNCH_TIMING_BUFFER = 0.04;
 const LEVEL_4_BEAT_DURATION = 0.38;
-const LEVEL_4_ACTIVE_DURATION = 11;
+const LEVEL_4_ACTIVE_DURATION = 16;
 const LEVEL_4_QUAD_LOCK_DURATION = 2.5;
 const LEVEL_4_CHUTE_TARGET = 420;
-const LEVEL_4_BALANCE_TOLERANCE = 0.03;
+const LEVEL_4_BALANCE_TOLERANCE = 0.04;
+const LEVEL_4_GEAR_PUMP_RATE = 15;
 const LEVEL_4_FRACTURE_STABILIZE_DURATION = 4.5;
 const LEVEL_4_FRACTURE_PLATFORMS = [0, 1, 2, 3, 4, 5];
 const hudElements = {
@@ -138,6 +139,8 @@ const gameState = {
     y: 0,
     activeUntil: 0
   },
+  gearPumpAccumulators: [0, 0, 0, 0],
+  lastVentHitAt: -10,
   statusMessage: "",
   statusUntil: 0,
   player: {
@@ -502,6 +505,39 @@ function getFrostFractures() {
 
 function getFloorY() {
   return gameState.height * 0.82;
+}
+
+function getCryoVents() {
+  if (gameState.currentLevel !== 4 || gameState.level4Complete) {
+    return [];
+  }
+
+  const floorY = getFloorY();
+  const width = Math.max(22, Math.min(34, gameState.width * 0.026));
+  const height = Math.min(108, gameState.height * 0.22);
+  const period = 5.4;
+  const positions = [0.26, 0.5, 0.74];
+
+  return positions.map((xRatio, index) => {
+    const phase = (gameState.elapsedTime + index * 1.8) % period;
+    const state = phase < 2.4
+      ? "idle"
+      : phase < 3.7
+        ? "warning"
+        : "active";
+    const x = gameState.width * xRatio;
+    return {
+      index,
+      x,
+      left: x - width / 2,
+      right: x + width / 2,
+      width,
+      height,
+      floorY,
+      state,
+      pulse: (Math.sin(gameState.elapsedTime * 18 + index) + 1) / 2
+    };
+  });
 }
 
 function getFractureCycleState() {

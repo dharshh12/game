@@ -7,6 +7,8 @@ const SHUTTER_LAUNCH_SPEED = 420;
 const LEVEL_2_GEAR_SPEED_MULTIPLIER = 1.7;
 const LEVEL_2_SYNC_WINDOW_PHASE = 0.28;
 const LEVEL_2_LAUNCH_TIMING_BUFFER = 0.05;
+const LEVEL_2_SEQUENCE_WINDOW = 5;
+const LEVEL_2_DUAL_LOCK_DURATION = 2;
 const hudElements = {
   playerState: document.querySelector("#hud-player-state"),
   playerDetail: document.querySelector("#hud-player-detail"),
@@ -71,7 +73,12 @@ const gameState = {
     aligned: false,
     frozen: false,
     safeCrossing: false,
-    level2Systems: [false, false]
+    level2Systems: [false, false],
+    level2Sequence: {
+      step: 0,
+      leftSyncedAt: 0,
+      dualLockStartedAt: 0
+    }
   },
   freezeEffect: {
     startedAt: 0,
@@ -298,6 +305,93 @@ function activateGearBank(arrayIndex) {
   }
 }
 
+function resetLevel2Sequence() {
+  for (const array of gameState.stroboscopes) {
+    array.activeUntil = gameState.elapsedTime;
+  }
+  for (const gear of gameState.gears) {
+    gear.synchronizedUntil = gameState.elapsedTime;
+    if (gear.state === "synchronized") {
+      gear.state = "spinning";
+    }
+  }
+
+  gameState.progress.level2Systems = [false, false];
+  gameState.progress.level2Sequence = {
+    step: 0,
+    leftSyncedAt: 0,
+    dualLockStartedAt: 0
+  };
+}
+
+function registerLevel2LaneSync(arrayIndex) {
+  const sequence = gameState.progress.level2Sequence;
+
+  if (sequence.step === 3) {
+    showStatus("DUAL LOCK COMPLETE - BOTH LANES SYNCHRONIZED");
+    return;
+  }
+  if (sequence.step === 2) {
+    showStatus("DUAL LOCK HOLD - KEEP BOTH ARRAYS ACTIVE");
+    return;
+  }
+  if (arrayIndex === 0) {
+    gameState.progress.level2Systems = [true, false];
+    sequence.step = 1;
+    sequence.leftSyncedAt = gameState.elapsedTime;
+    showStatus("LEFT PRIMED - SYNC RIGHT WITHIN 5S");
+    return;
+  }
+  if (sequence.step !== 1) {
+    showStatus("SEQUENCE ORDER: SYNC LEFT BEFORE RIGHT");
+    return;
+  }
+  if (
+    gameState.elapsedTime - sequence.leftSyncedAt > LEVEL_2_SEQUENCE_WINDOW ||
+    gameState.stroboscopes[0].activeUntil <= gameState.elapsedTime
+  ) {
+    resetLevel2Sequence();
+    showStatus("SEQUENCE EXPIRED - PRIME LEFT AGAIN");
+    return;
+  }
+
+  gameState.progress.level2Systems = [true, true];
+  sequence.step = 2;
+  sequence.dualLockStartedAt = gameState.elapsedTime;
+  showStatus("RIGHT PRIMED - HOLD BOTH BANKS FOR 2S");
+}
+
+function updateLevel2Sequence() {
+  const sequence = gameState.progress.level2Sequence;
+  if (gameState.currentLevel !== 2) {
+    return;
+  }
+
+  if (
+    sequence.step === 1 &&
+    gameState.elapsedTime - sequence.leftSyncedAt > LEVEL_2_SEQUENCE_WINDOW
+  ) {
+    resetLevel2Sequence();
+    showStatus("SEQUENCE EXPIRED - PRIME LEFT AGAIN");
+    return;
+  }
+
+  if (sequence.step === 2) {
+    const bothArraysActive = gameState.stroboscopes.every(
+      (array) => array.activeUntil > gameState.elapsedTime
+    );
+    if (!bothArraysActive) {
+      resetLevel2Sequence();
+      showStatus("DUAL LOCK LOST - RESTART LEFT-TO-RIGHT");
+    } else if (
+      gameState.elapsedTime - sequence.dualLockStartedAt >= LEVEL_2_DUAL_LOCK_DURATION
+    ) {
+      sequence.step = 3;
+      showStatus("DUAL LOCK COMPLETE - BOTH LANES SYNCHRONIZED");
+    }
+  }
+}
+
 function activateStroboscope(disc) {
   const arrayIndex = disc.targetIndex;
   const array = gameState.stroboscopes[arrayIndex];
@@ -324,8 +418,7 @@ function activateStroboscope(disc) {
       showStatus("REQUIRED GEARS NOT FROZEN - RETRY SYNC");
     }
   } else if (requiredGearsFrozen) {
-    gameState.progress.level2Systems[arrayIndex] = true;
-    showStatus(`${arrayIndex === 0 ? "LEFT" : "RIGHT"} LANE SYNC HIT - GEAR BANK FROZEN`);
+    registerLevel2LaneSync(arrayIndex);
   } else {
     showStatus("LANE GEARS NOT FROZEN - RETRY SYNC");
   }
@@ -557,37 +650,60 @@ function updateLevel2Hud() {
   const rightGear = getGearBankState(1);
   const leftArray = getShutterState(0);
   const rightArray = getShutterState(1);
-  const activeSystems = gameState.progress.level2Systems.filter(Boolean).length;
+  const sequence = gameState.progress.level2Sequence;
+  const elapsedDualLock = Math.min(
+    LEVEL_2_DUAL_LOCK_DURATION,
+    Math.max(0, gameState.elapsedTime - sequence.dualLockStartedAt)
+  );
   const hasActiveArray = leftArray.state === "active" || rightArray.state === "active";
   const arrayState = leftArray.state === "warning" || rightArray.state === "warning"
     ? "warning"
     : hasActiveArray ? "active" : "idle";
-  const tutorialStep = activeSystems === 2 ? "BOTH LANES SYNCHRONIZED" : "SYNC BOTH LANES";
+  const tutorialStep = sequence.step === 3
+    ? "DUAL LOCK COMPLETE"
+    : sequence.step === 2
+      ? "HOLD BOTH LANES"
+      : sequence.step === 1
+        ? "LEFT PRIMED · SYNC RIGHT"
+        : "SYNC LEFT LANE FIRST";
   const instructions = gameState.statusUntil > gameState.elapsedTime
     ? gameState.statusMessage
-    : "Press F on your lane's FIRE cue so the disc arrives during SYNC. Misses return the disc; sync both lanes.";
+    : sequence.step === 3
+      ? "Dual lock secured. Both storage lanes are synchronized."
+      : sequence.step === 2
+        ? "Keep both arrays active together until the 2-second dual lock completes."
+        : sequence.step === 1
+          ? "Press F on the right lane's FIRE cue within 5 seconds to complete the pair."
+          : "Press F on the left lane's FIRE cue first. Then sync the right lane within 5 seconds.";
 
   setHudStatus(hudElements.gearState, `LEFT ${leftGear.toUpperCase()}`, leftGear);
   setHudText(hudElements.gearDetail, `RIGHT ${rightGear.toUpperCase()} · SEPARATE BANKS`);
   setHudStatus(hudElements.arrayState, `LEFT ${leftArray.label}`, arrayState);
   setHudText(hudElements.arrayDetail, `RIGHT ${rightArray.label} · INDEPENDENT TARGETS`);
   setHudText(hudElements.levelHeading, "LEVEL 02 · SPLIT-LANE STORAGE");
-  hudElements.progress.setAttribute("aria-label", "Level 02 lanes synchronized");
-  if (hudElements.progress.max !== 2) {
-    hudElements.progress.max = 2;
+  hudElements.progress.setAttribute("aria-label", "Level 02 dual-target coordination");
+  if (hudElements.progress.max !== 3) {
+    hudElements.progress.max = 3;
   }
-  if (hudElements.progress.value !== activeSystems) {
-    hudElements.progress.value = activeSystems;
+  if (hudElements.progress.value !== sequence.step) {
+    hudElements.progress.value = sequence.step;
   }
-  setHudText(hudElements.progressLabel, `${activeSystems} / 2`);
+  setHudText(hudElements.progressLabel, `${sequence.step} / 3`);
   setHudStatus(
     hudElements.tutorialStep,
     tutorialStep,
-    activeSystems === 2 ? "active" : "warning"
+    sequence.step === 3 ? "active" : sequence.step === 2 ? "warning" : "idle"
   );
-  setHudText(hudElements.alignmentProgress, `LEFT LANE ${Number(gameState.progress.level2Systems[0])} / 1`);
-  setHudText(hudElements.freezeProgress, `RIGHT LANE ${Number(gameState.progress.level2Systems[1])} / 1`);
-  setHudText(hudElements.crossingProgress, "EACH ARRAY FREEZES ITS OWN BANK");
+  setHudText(hudElements.alignmentProgress, `LEFT LANE ${Number(sequence.step >= 1)} / 1`);
+  setHudText(hudElements.freezeProgress, `RIGHT LANE ${Number(sequence.step >= 2)} / 1`);
+  setHudText(
+    hudElements.crossingProgress,
+    sequence.step === 3
+      ? "DUAL LOCK 2.0 / 2S"
+      : sequence.step === 2
+        ? `DUAL LOCK ${elapsedDualLock.toFixed(1)} / 2S`
+        : "DUAL LOCK 0.0 / 2S"
+  );
   setHudStatus(hudElements.fractureState, "INACTIVE", "idle");
   setHudText(hudElements.fractureDetail, "SPLIT-LANE SYSTEMS ACTIVE");
   setHudText(hudElements.instructions, instructions);
@@ -1044,6 +1160,7 @@ function update(deltaTime) {
   updateDiscs(deltaTime);
   updateGears(deltaTime);
   gameState.elapsedTime += deltaTime;
+  updateLevel2Sequence();
   updateHud();
 }
 
@@ -1958,7 +2075,12 @@ function enterLevel2() {
     aligned: false,
     frozen: false,
     safeCrossing: false,
-    level2Systems: [false, false]
+    level2Systems: [false, false],
+    level2Sequence: {
+      step: 0,
+      leftSyncedAt: 0,
+      dualLockStartedAt: 0
+    }
   };
   gameState.fractureCycleStartedAt = null;
   gameState.player.x = gameState.width * 0.5 - gameState.player.width / 2;

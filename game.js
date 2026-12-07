@@ -13,6 +13,7 @@ const gameState = {
   launchQueued: false,
   chamberOpen: false,
   discs: [],
+  gears: [],
   stroboscopes: [
     { side: "left", activeUntil: 0, aligned: false },
     { side: "right", activeUntil: 0, aligned: false }
@@ -72,6 +73,68 @@ function getStrobePattern() {
     flashOn: phase < 0.66 || (phase > 0.82 && phase < 0.94),
     syncWindow: slot === 3 && phase < 0.66
   };
+}
+
+function getGearPosition(gear) {
+  const target = getStroboscopePositions()[gear.arrayIndex];
+  const mirror = gear.arrayIndex === 0 ? 1 : -1;
+  return {
+    x: target.x + gear.offsetX * mirror,
+    y: target.y + gear.offsetY
+  };
+}
+
+function createGears() {
+  const blueprints = [
+    { offsetX: -14, offsetY: -38, radius: 14, teeth: 10, speed: 14 },
+    { offsetX: 14, offsetY: -38, radius: 10, teeth: 8, speed: -19 },
+    { offsetX: 0, offsetY: -62, radius: 12, teeth: 9, speed: 24 }
+  ];
+  const gears = [];
+
+  for (let arrayIndex = 0; arrayIndex < gameState.stroboscopes.length; arrayIndex += 1) {
+    for (const blueprint of blueprints) {
+      gears.push({
+        ...blueprint,
+        arrayIndex,
+        angle: arrayIndex * Math.PI / 3 + blueprints.indexOf(blueprint) * Math.PI / 5,
+        state: "spinning",
+        frozenUntil: 0,
+        synchronizedUntil: 0
+      });
+    }
+  }
+
+  return gears;
+}
+
+function activateGearBank(arrayIndex) {
+  const array = gameState.stroboscopes[arrayIndex];
+  for (const gear of gameState.gears) {
+    if (gear.arrayIndex === arrayIndex) {
+      gear.state = "frozen";
+      gear.frozenUntil = gameState.elapsedTime + 1.25;
+      gear.synchronizedUntil = array.activeUntil;
+    }
+  }
+}
+
+function updateGears(deltaTime) {
+  for (const gear of gameState.gears) {
+    if (gear.state === "frozen" && gameState.elapsedTime >= gear.frozenUntil) {
+      gear.state = "synchronized";
+    }
+    if (gear.state === "synchronized" && gameState.elapsedTime >= gear.synchronizedUntil) {
+      gear.state = "spinning";
+    }
+
+    const speed = gear.state === "frozen"
+      ? 0
+      : gear.state === "synchronized"
+        ? gear.speed * 0.32
+        : gear.speed;
+    gear.angle += speed * deltaTime;
+  }
 }
 
 function showStatus(message) {
@@ -153,6 +216,7 @@ function updateDiscs(deltaTime) {
       if (pattern.syncWindow) {
         array.aligned = false;
         array.activeUntil = gameState.elapsedTime + 8;
+        activateGearBank(disc.targetIndex);
         disc.state = "returning";
         gameState.frostValue += 158;
         gameState.freezeCount += 1;
@@ -352,6 +416,7 @@ function update(deltaTime) {
   }
 
   updateDiscs(deltaTime);
+  updateGears(deltaTime);
   gameState.elapsedTime += deltaTime;
 }
 
@@ -476,6 +541,15 @@ function drawShutterPanel() {
   const activeCount = gameState.stroboscopes.filter(
     (array) => array.activeUntil > gameState.elapsedTime
   ).length;
+  const frozenGearCount = gameState.gears.filter((gear) => gear.state === "frozen").length;
+  const synchronizedGearCount = gameState.gears.filter(
+    (gear) => gear.state === "synchronized"
+  ).length;
+  const activeGearBanks = new Set(
+    gameState.gears
+      .filter((gear) => gear.state !== "spinning")
+      .map((gear) => gear.arrayIndex)
+  ).size;
   const hasAlignedDisc = gameState.discs.some((disc) => disc.state === "aligning");
   const freezeActive = gameState.freezeEffect.activeUntil > gameState.elapsedTime;
   const pattern = getStrobePattern();
@@ -501,12 +575,23 @@ function drawShutterPanel() {
   context.font = "600 7px system-ui, sans-serif";
   context.letterSpacing = "0.7px";
   context.fillText(
-    pattern.slot === 3 ? `SYNC FLASH  ${activeCount}/2` : `ARRAYS ONLINE  ${activeCount}/2`,
+    pattern.slot === 3
+      ? `SYNC FLASH  ${activeCount}/2`
+      : `ARRAYS ${activeCount}/2  GEARS ${activeGearBanks}/2`,
     x + 10,
-    y + 72
+    y + 72,
+    width - 18
   );
   context.letterSpacing = "0px";
-  if (freezeActive) {
+  if (frozenGearCount > 0) {
+    context.fillStyle = "#baffff";
+    context.font = "600 7px system-ui, sans-serif";
+    context.fillText("GEARS FROZEN", x + 10, y + 96, width - 18);
+  } else if (synchronizedGearCount > 0) {
+    context.fillStyle = "#aaffff";
+    context.font = "600 7px system-ui, sans-serif";
+    context.fillText("GEARS SYNCHRONIZED", x + 10, y + 96, width - 18);
+  } else if (freezeActive) {
     context.fillStyle = "#aaffff";
     context.font = "600 7px system-ui, sans-serif";
     context.fillText("FREEZE WAVE ACTIVE", x + 10, y + 96, width - 18);
@@ -528,6 +613,73 @@ function drawShutterPanel() {
     context.font = "7px system-ui, sans-serif";
     context.fillText("L / R ARRAYS", x + 10, y + 96);
   }
+}
+
+function drawGear(gear) {
+  const { x, y } = getGearPosition(gear);
+  const isFrozen = gear.state === "frozen";
+  const isSynchronized = gear.state === "synchronized";
+  const color = isFrozen
+    ? { light: "#edffff", dark: "#3fbbd0", edge: "#c5ffff", hub: "#78f7ff" }
+    : isSynchronized
+      ? { light: "#b9fbff", dark: "#286b83", edge: "#74edff", hub: "#43d7f0" }
+      : { light: "#9bc5d1", dark: "#244858", edge: "#6d9dab", hub: "#193c4b" };
+
+  context.save();
+  context.translate(x, y);
+  context.rotate(gear.angle);
+  context.shadowColor = isFrozen ? "#d7ffff" : "#51e4fb";
+  context.shadowBlur = isFrozen ? 18 : isSynchronized ? 13 : 4;
+
+  context.beginPath();
+  for (let point = 0; point < gear.teeth * 4; point += 1) {
+    const radius = point % 4 === 1 || point % 4 === 2
+      ? gear.radius
+      : gear.radius * 0.78;
+    const angle = point / (gear.teeth * 4) * Math.PI * 2;
+    const px = Math.cos(angle) * radius;
+    const py = Math.sin(angle) * radius;
+    if (point === 0) {
+      context.moveTo(px, py);
+    } else {
+      context.lineTo(px, py);
+    }
+  }
+  context.closePath();
+
+  const metal = context.createLinearGradient(-gear.radius, -gear.radius, gear.radius, gear.radius);
+  metal.addColorStop(0, color.light);
+  metal.addColorStop(0.48, "#5e93a3");
+  metal.addColorStop(1, color.dark);
+  context.fillStyle = metal;
+  context.fill();
+  context.strokeStyle = color.edge;
+  context.lineWidth = isFrozen ? 1.8 : 1;
+  context.stroke();
+  context.shadowBlur = 0;
+
+  context.beginPath();
+  context.arc(0, 0, gear.radius * 0.62, 0, Math.PI * 2);
+  context.strokeStyle = "rgba(10, 34, 47, 0.9)";
+  context.lineWidth = Math.max(1.5, gear.radius * 0.12);
+  context.stroke();
+
+  for (let spoke = 0; spoke < 3; spoke += 1) {
+    context.save();
+    context.rotate(spoke * Math.PI * 2 / 3);
+    context.fillStyle = color.dark;
+    context.fillRect(-gear.radius * 0.09, -gear.radius * 0.55, gear.radius * 0.18, gear.radius * 0.36);
+    context.restore();
+  }
+
+  context.beginPath();
+  context.arc(0, 0, gear.radius * 0.28, 0, Math.PI * 2);
+  context.fillStyle = color.hub;
+  context.fill();
+  context.strokeStyle = "#d5ffff";
+  context.lineWidth = 1;
+  context.stroke();
+  context.restore();
 }
 
 function drawStroboscope(array, target, index) {
@@ -918,6 +1070,10 @@ function render() {
   }
   context.stroke();
 
+  for (const gear of gameState.gears) {
+    drawGear(gear);
+  }
+
   const stroboscopePositions = getStroboscopePositions();
   gameState.stroboscopes.forEach((array, index) => {
     drawStroboscope(array, stroboscopePositions[index], index);
@@ -1010,6 +1166,7 @@ gameState.discs = [
   createShutterDisc(0.36, 0.2),
   createShutterDisc(0.64, -0.25)
 ];
+gameState.gears = createGears();
 gameState.player.x = gameState.width * 0.16;
 gameState.player.y = getFloorY() - gameState.player.height;
 gameState.player.grounded = true;

@@ -19,6 +19,16 @@ const LEVEL_3_ACTIVE_DURATION = 14;
 const LEVEL_3_TRI_LOCK_DURATION = 2;
 const LEVEL_3_FRACTURE_STABILIZE_DURATION = 6;
 const LEVEL_3_FRACTURE_PLATFORMS = [0, 1, 2, 3, 4];
+const LEVEL_4_GEAR_SPEED_MULTIPLIER = 2.65;
+const LEVEL_4_SYNC_WINDOW_PHASE = 0.28;
+const LEVEL_4_LAUNCH_TIMING_BUFFER = 0.04;
+const LEVEL_4_BEAT_DURATION = 0.38;
+const LEVEL_4_ACTIVE_DURATION = 11;
+const LEVEL_4_QUAD_LOCK_DURATION = 2.5;
+const LEVEL_4_CHUTE_TARGET = 420;
+const LEVEL_4_BALANCE_TOLERANCE = 0.03;
+const LEVEL_4_FRACTURE_STABILIZE_DURATION = 4.5;
+const LEVEL_4_FRACTURE_PLATFORMS = [0, 1, 2, 3, 4, 5];
 const hudElements = {
   playerState: document.querySelector("#hud-player-state"),
   playerDetail: document.querySelector("#hud-player-detail"),
@@ -52,6 +62,7 @@ const hudElements = {
   completionUnlock: document.querySelector("#completion-unlock"),
   enterLevel2: document.querySelector("#enter-level-2"),
   enterLevel3: document.querySelector("#enter-level-3"),
+  enterLevel4: document.querySelector("#enter-level-4"),
   headerBay: document.querySelector("#header-bay-label"),
   headerLevel: document.querySelector("#header-level-label")
 };
@@ -86,8 +97,11 @@ const gameState = {
   level2Complete: false,
   level3Unlocked: false,
   level3Complete: false,
+  level4Unlocked: false,
+  level4Complete: false,
   level2Performance: null,
   level3Performance: null,
+  level4Performance: null,
   progress: {
     aligned: false,
     frozen: false,
@@ -99,7 +113,10 @@ const gameState = {
       dualLockStartedAt: 0
     },
     level3Systems: [false, false, false],
-    level3TriLockStartedAt: 0
+    level3TriLockStartedAt: 0,
+    level4Systems: [false, false, false, false],
+    level4QuadLockStartedAt: 0,
+    level4QuadLocked: false
   },
   freezeEffect: {
     startedAt: 0,
@@ -137,6 +154,17 @@ const gameState = {
 };
 
 function getPlatforms() {
+  if (gameState.currentLevel === 4) {
+    return [
+      { x: gameState.width * 0.03, y: gameState.height * 0.62, width: gameState.width * 0.19 },
+      { x: gameState.width * 0.22, y: gameState.height * 0.7, width: gameState.width * 0.1 },
+      { x: gameState.width * 0.31, y: gameState.height * 0.55, width: gameState.width * 0.17 },
+      { x: gameState.width * 0.52, y: gameState.height * 0.55, width: gameState.width * 0.17 },
+      { x: gameState.width * 0.68, y: gameState.height * 0.7, width: gameState.width * 0.1 },
+      { x: gameState.width * 0.78, y: gameState.height * 0.62, width: gameState.width * 0.19 }
+    ];
+  }
+
   if (gameState.currentLevel === 3) {
     return [
       { x: gameState.width * 0.04, y: gameState.height * 0.6, width: gameState.width * 0.27 },
@@ -160,15 +188,28 @@ function getPlatforms() {
   ];
 }
 
+function getActiveFracturePlatforms() {
+  return gameState.currentLevel === 4
+    ? LEVEL_4_FRACTURE_PLATFORMS
+    : LEVEL_3_FRACTURE_PLATFORMS;
+}
+
+function getFractureStabilizeDuration() {
+  return gameState.currentLevel === 4
+    ? LEVEL_4_FRACTURE_STABILIZE_DURATION
+    : LEVEL_3_FRACTURE_STABILIZE_DURATION;
+}
+
 function createLevel3FractureNodes() {
-  return LEVEL_3_FRACTURE_PLATFORMS.map((platformIndex) => ({
+  const isLevel4 = gameState.currentLevel === 4;
+  return getActiveFracturePlatforms().map((platformIndex) => ({
     platformIndex,
     offsetRatio: 0.5,
     state: "stable",
     stateStartedAt: 0,
-    stateEndsAt: 1.5 + platformIndex * 0.4,
-    warningDuration: 1.8,
-    dangerDuration: 2.4,
+    stateEndsAt: (isLevel4 ? 1.0 : 1.5) + platformIndex * (isLevel4 ? 0.28 : 0.4),
+    warningDuration: isLevel4 ? 1.35 : 1.8,
+    dangerDuration: isLevel4 ? 2.5 : 2.4,
     stabilizedUntil: 0,
     lastCrossedAt: -10,
     patternTag: "idle"
@@ -176,7 +217,8 @@ function createLevel3FractureNodes() {
 }
 
 function getLevel3FractureNodes() {
-  if (gameState.fractureNodes.length !== LEVEL_3_FRACTURE_PLATFORMS.length) {
+  const expectedLength = getActiveFracturePlatforms().length;
+  if (gameState.fractureNodes.length !== expectedLength) {
     gameState.fractureNodes = createLevel3FractureNodes();
   }
   return gameState.fractureNodes;
@@ -187,18 +229,24 @@ function canTriggerFractureNode(node, nodes, time) {
     return false;
   }
 
+  const maxHazards = gameState.currentLevel === 4 ? 4 : 3;
   const activeHazardCount = nodes.filter(
     (item) => item.state === "warning" || item.state === "danger"
   ).length;
-  if (activeHazardCount >= 3) {
+  if (activeHazardCount >= maxHazards) {
     return false;
   }
 
-  const catwalksUnsafe = [1, 3].every((index) => {
+  const catwalkIndices = gameState.currentLevel === 4 ? [1, 4] : [1, 3];
+  const centerIndices = gameState.currentLevel === 4 ? [2, 3] : [2];
+  const catwalksUnsafe = catwalkIndices.every((index) => {
     const candidate = nodes[index];
     return candidate && (candidate.state === "warning" || candidate.state === "danger");
   });
-  if (catwalksUnsafe && (node.platformIndex === 1 || node.platformIndex === 3 || node.platformIndex === 2)) {
+  if (
+    catwalksUnsafe &&
+    (catwalkIndices.includes(node.platformIndex) || centerIndices.includes(node.platformIndex))
+  ) {
     return false;
   }
 
@@ -216,18 +264,25 @@ function triggerFractureNode(node, delay, warningDuration, dangerDuration, patte
 }
 
 function stabilizeFractureCluster(arrayIndex) {
-  if (gameState.currentLevel !== 3) {
+  if (gameState.currentLevel < 3) {
     return;
   }
 
-  const clusterMap = {
-    0: [0, 1],
-    1: [1, 2, 3],
-    2: [3, 4]
-  };
-  const targets = clusterMap[arrayIndex] || [arrayIndex * 2];
+  const clusterMap = gameState.currentLevel === 4
+    ? {
+        0: [0, 1],
+        1: [1, 2],
+        2: [3, 4],
+        3: [4, 5]
+      }
+    : {
+        0: [0, 1],
+        1: [1, 2, 3],
+        2: [3, 4]
+      };
+  const targets = clusterMap[arrayIndex] || [arrayIndex];
   const nodes = getLevel3FractureNodes();
-  const until = gameState.elapsedTime + LEVEL_3_FRACTURE_STABILIZE_DURATION;
+  const until = gameState.elapsedTime + getFractureStabilizeDuration();
 
   for (const platformIndex of targets) {
     const node = nodes[platformIndex];
@@ -243,13 +298,15 @@ function stabilizeFractureCluster(arrayIndex) {
 }
 
 function updateLevel3Fractures() {
-  if (gameState.currentLevel !== 3) {
+  if (gameState.currentLevel < 3) {
     return;
   }
 
+  const isLevel4 = gameState.currentLevel === 4;
   const time = gameState.elapsedTime;
   const nodes = getLevel3FractureNodes();
   const scheduler = gameState.fractureScheduler;
+  const activePlatforms = getActiveFracturePlatforms();
 
   for (const node of nodes) {
     if (node.stabilizedUntil > time) {
@@ -261,7 +318,7 @@ function updateLevel3Fractures() {
     if (node.state === "stabilized" && time >= node.stabilizedUntil) {
       node.state = "stable";
       node.stateStartedAt = time;
-      node.stateEndsAt = time + 1.8;
+      node.stateEndsAt = time + (isLevel4 ? 1.2 : 1.8);
       node.patternTag = "idle";
     } else if (node.state === "scheduled" && time >= node.stateStartedAt) {
       if (canTriggerFractureNode({ ...node, state: "stable", stateEndsAt: 0 }, nodes, time)) {
@@ -269,7 +326,7 @@ function updateLevel3Fractures() {
         node.stateEndsAt = time + node.warningDuration;
       } else {
         node.state = "stable";
-        node.stateEndsAt = time + 1.4;
+        node.stateEndsAt = time + (isLevel4 ? 1.0 : 1.4);
         node.patternTag = "idle";
       }
     } else if (node.state === "warning" && time >= node.stateEndsAt) {
@@ -279,15 +336,18 @@ function updateLevel3Fractures() {
     } else if (node.state === "danger" && time >= node.stateEndsAt) {
       node.state = "stable";
       node.stateStartedAt = time;
-      node.stateEndsAt = time + 2.2 + Math.random() * 2.1;
+      node.stateEndsAt = time + (isLevel4 ? 1.5 + Math.random() * 1.6 : 2.2 + Math.random() * 2.1);
       node.patternTag = "idle";
-      if (node.platformIndex % 2 === 0) {
-        node.offsetRatio = 0.35 + Math.random() * 0.3;
+      const isShiftableDeck = isLevel4
+        ? node.platformIndex !== 1 && node.platformIndex !== 4
+        : node.platformIndex % 2 === 0;
+      if (isShiftableDeck) {
+        node.offsetRatio = 0.34 + Math.random() * 0.32;
       }
     }
   }
 
-  if (gameState.level3Complete) {
+  if ((isLevel4 && gameState.level4Complete) || (!isLevel4 && gameState.level3Complete)) {
     return;
   }
 
@@ -299,59 +359,74 @@ function updateLevel3Fractures() {
     scheduler.lastPatternIndex = patternChoice;
 
     if (patternChoice === 0) {
-      const orders = [
-        [0, 1, 2, 3, 4],
-        [4, 3, 2, 1, 0],
-        [2, 1, 3, 0, 4]
-      ];
+      const orders = isLevel4
+        ? [
+            [0, 1, 2, 3, 4, 5],
+            [5, 4, 3, 2, 1, 0],
+            [2, 1, 0, 3, 4, 5]
+          ]
+        : [
+            [0, 1, 2, 3, 4],
+            [4, 3, 2, 1, 0],
+            [2, 1, 3, 0, 4]
+          ];
       const order = orders[Math.floor(Math.random() * orders.length)];
-      const stepDelay = 0.55 + Math.random() * 0.45;
+      const stepDelay = isLevel4 ? 0.38 + Math.random() * 0.32 : 0.55 + Math.random() * 0.45;
+      const maxWaveCount = isLevel4 ? 4 : 3;
       let triggered = 0;
-      order.forEach((platformIndex, step) => {
+      order.forEach((platformIndex) => {
         const node = nodes[platformIndex];
-        if (canTriggerFractureNode(node, nodes, time) && triggered < 3) {
+        if (canTriggerFractureNode(node, nodes, time) && triggered < maxWaveCount) {
           triggerFractureNode(
             node,
             triggered * stepDelay,
-            1.65 + Math.random() * 0.45,
-            2.0 + Math.random() * 0.85,
+            (isLevel4 ? 1.15 : 1.65) + Math.random() * 0.4,
+            (isLevel4 ? 2.15 : 2.0) + Math.random() * 0.9,
             "wave"
           );
           triggered += 1;
         }
       });
-      scheduler.activePattern = "WAVE CASCADE";
+      scheduler.activePattern = isLevel4 ? "SURGE CASCADE" : "WAVE CASCADE";
     } else if (patternChoice === 1) {
-      const clusters = [
-        [1, 3],
-        [0, 2, 4],
-        [0, 3],
-        [1, 4]
-      ];
+      const clusters = isLevel4
+        ? [
+            [1, 4],
+            [0, 2, 5],
+            [0, 3, 4],
+            [1, 3, 5]
+          ]
+        : [
+            [1, 3],
+            [0, 2, 4],
+            [0, 3],
+            [1, 4]
+          ];
       const cluster = clusters[Math.floor(Math.random() * clusters.length)];
-      const warningDuration = 1.7 + Math.random() * 0.5;
-      const dangerDuration = 2.1 + Math.random() * 0.9;
+      const warningDuration = (isLevel4 ? 1.2 : 1.7) + Math.random() * 0.45;
+      const dangerDuration = (isLevel4 ? 2.2 : 2.1) + Math.random() * 0.95;
       for (const platformIndex of cluster) {
         const node = nodes[platformIndex];
         if (canTriggerFractureNode(node, nodes, time)) {
-          triggerFractureNode(node, Math.random() * 0.3, warningDuration, dangerDuration, "cluster");
+          triggerFractureNode(node, Math.random() * 0.25, warningDuration, dangerDuration, "cluster");
         }
       }
       scheduler.activePattern = "CLUSTER SPLIT";
     } else {
-      const shuffled = [...LEVEL_3_FRACTURE_PLATFORMS].sort(() => Math.random() - 0.5);
+      const shuffled = [...activePlatforms].sort(() => Math.random() - 0.5);
+      const maxJitter = isLevel4 ? 3 : 2;
       let triggered = 0;
       for (const platformIndex of shuffled) {
-        if (triggered >= 2) {
+        if (triggered >= maxJitter) {
           break;
         }
         const node = nodes[platformIndex];
         if (canTriggerFractureNode(node, nodes, time)) {
           triggerFractureNode(
             node,
-            Math.random() * 0.45,
-            1.45 + Math.random() * 0.65,
-            1.9 + Math.random() * 1.0,
+            Math.random() * 0.35,
+            (isLevel4 ? 1.1 : 1.45) + Math.random() * 0.5,
+            (isLevel4 ? 2.1 : 1.9) + Math.random() * 1.0,
             "jitter"
           );
           triggered += 1;
@@ -360,30 +435,34 @@ function updateLevel3Fractures() {
       scheduler.activePattern = "THERMAL JITTER";
     }
 
-    scheduler.nextPatternAt = time + 2.8 + Math.random() * 1.9;
+    scheduler.nextPatternAt = time + (isLevel4 ? 2.1 + Math.random() * 1.4 : 2.8 + Math.random() * 1.9);
   }
 }
 
 function getFrostFractures() {
-  if (gameState.currentLevel === 3) {
+  if (gameState.currentLevel >= 3) {
+    const isLevel4 = gameState.currentLevel === 4;
     const platforms = getPlatforms();
     const nodes = getLevel3FractureNodes();
+    const stabilizeDuration = getFractureStabilizeDuration();
     return nodes.map((node) => {
       const platform = platforms[node.platformIndex];
-      const isCatwalk = node.platformIndex === 1 || node.platformIndex === 3;
+      const isCatwalk = isLevel4
+        ? node.platformIndex === 1 || node.platformIndex === 4
+        : node.platformIndex === 1 || node.platformIndex === 3;
       const width = isCatwalk
-        ? Math.min(platform.width * 0.48, Math.max(34, gameState.width * 0.06))
-        : Math.min(platform.width * 0.3, Math.max(40, gameState.width * 0.075));
+        ? Math.min(platform.width * 0.5, Math.max(32, gameState.width * 0.058))
+        : Math.min(platform.width * 0.34, Math.max(38, gameState.width * 0.072));
       const centerX = platform.x + platform.width * node.offsetRatio;
       const remaining = Math.max(0, node.stateEndsAt - gameState.elapsedTime);
       const duration = node.state === "warning"
         ? node.warningDuration
         : node.state === "stabilized"
-          ? LEVEL_3_FRACTURE_STABILIZE_DURATION
+          ? stabilizeDuration
           : node.dangerDuration;
       const progress = duration > 0 ? Math.max(0, Math.min(1, remaining / duration)) : 0;
       const displayState = node.state === "scheduled" ? "stable" : node.state;
-      const pulseSpeed = displayState === "warning" ? 14 + (1 - progress) * 14 : 10;
+      const pulseSpeed = displayState === "warning" ? 16 + (1 - progress) * 16 : 10;
 
       return {
         platformIndex: node.platformIndex,
@@ -426,7 +505,7 @@ function getFloorY() {
 }
 
 function getFractureCycleState() {
-  if (gameState.currentLevel === 3) {
+  if (gameState.currentLevel >= 3) {
     return getLevel3FractureState(1);
   }
   if (gameState.currentLevel !== 1) {
@@ -504,6 +583,15 @@ function getPlayerSurfaces(fractures) {
 }
 
 function getStroboscopePositions() {
+  if (gameState.currentLevel === 4) {
+    return [
+      { x: gameState.width * 0.13, y: gameState.height * 0.34, radius: 17 },
+      { x: gameState.width * 0.38, y: gameState.height * 0.28, radius: 17 },
+      { x: gameState.width * 0.62, y: gameState.height * 0.28, radius: 17 },
+      { x: gameState.width * 0.87, y: gameState.height * 0.34, radius: 17 }
+    ];
+  }
+
   if (gameState.currentLevel === 3) {
     return [
       { x: gameState.width * 0.16, y: gameState.height * 0.34, radius: 17 },
@@ -523,6 +611,39 @@ function getStroboscopePositions() {
 }
 
 function getShutterAlignmentZones() {
+  if (gameState.currentLevel === 4) {
+    return [
+      {
+        arrayIndex: 0,
+        x: gameState.width * 0.22,
+        tolerance: Math.max(9, gameState.width * 0.012),
+        label: "POS A",
+        systemLabel: "SYS A · TURBINE 2.4x"
+      },
+      {
+        arrayIndex: 1,
+        x: gameState.width * 0.3,
+        tolerance: Math.max(8, gameState.width * 0.011),
+        label: "POS B",
+        systemLabel: "SYS B · COMPRESSOR 2.7x"
+      },
+      {
+        arrayIndex: 2,
+        x: gameState.width * 0.7,
+        tolerance: Math.max(8, gameState.width * 0.01),
+        label: "POS C",
+        systemLabel: "SYS C · CONDENSER 3.0x"
+      },
+      {
+        arrayIndex: 3,
+        x: gameState.width * 0.78,
+        tolerance: Math.max(8, gameState.width * 0.009),
+        label: "POS D",
+        systemLabel: "SYS D · OVERDRIVE 3.3x"
+      }
+    ];
+  }
+
   if (gameState.currentLevel !== 3) {
     return [];
   }
@@ -553,7 +674,7 @@ function getShutterAlignmentZones() {
 }
 
 function isDiscPositioned(disc, arrayIndex) {
-  if (gameState.currentLevel !== 3 || !disc) {
+  if (gameState.currentLevel < 3 || !disc) {
     return true;
   }
 
@@ -566,8 +687,10 @@ function isDiscPositioned(disc, arrayIndex) {
 }
 
 function getLevel3MasterClock(time = gameState.elapsedTime) {
-  const beatDuration = LEVEL_3_BEAT_DURATION;
-  const cycleDuration = beatDuration * 4;
+  const isLevel4 = gameState.currentLevel === 4;
+  const beatDuration = isLevel4 ? LEVEL_4_BEAT_DURATION : LEVEL_3_BEAT_DURATION;
+  const beatCount = isLevel4 ? 5 : 4;
+  const cycleDuration = beatDuration * beatCount;
   const cycleTime = time % cycleDuration;
   const slot = Math.floor(cycleTime / beatDuration);
   const phase = (cycleTime % beatDuration) / beatDuration;
@@ -575,12 +698,15 @@ function getLevel3MasterClock(time = gameState.elapsedTime) {
 }
 
 function getStrobePattern(arrayIndex, time = gameState.elapsedTime) {
-  if (gameState.currentLevel === 3) {
+  if (gameState.currentLevel >= 3) {
+    const isLevel4 = gameState.currentLevel === 4;
     const { beatDuration, cycleDuration, cycleTime, slot, phase } = getLevel3MasterClock(time);
-    const syncWindowDuration = beatDuration * LEVEL_3_SYNC_WINDOW_PHASE;
+    const syncWindowPhase = isLevel4 ? LEVEL_4_SYNC_WINDOW_PHASE : LEVEL_3_SYNC_WINDOW_PHASE;
+    const timingBuffer = isLevel4 ? LEVEL_4_LAUNCH_TIMING_BUFFER : LEVEL_3_LAUNCH_TIMING_BUFFER;
+    const syncWindowDuration = beatDuration * syncWindowPhase;
     const ownSyncSlot = arrayIndex + 1;
-    const allArraysLocked = gameState.level3Complete || (
-      gameState.stroboscopes.length === 3 &&
+    const allArraysLocked = (isLevel4 ? gameState.progress.level4QuadLocked : gameState.level3Complete) || (
+      gameState.stroboscopes.length === (isLevel4 ? 4 : 3) &&
       gameState.stroboscopes.every((array) => array.activeUntil > time)
     );
     const idleDisc = gameState.discs.find(
@@ -602,7 +728,7 @@ function getStrobePattern(arrayIndex, time = gameState.elapsedTime) {
         beatDuration * ownSyncSlot - flightDuration + cycleDuration
       ) % cycleDuration;
       const launchPhase = (cycleTime - launchStart + cycleDuration) % cycleDuration;
-      launchWindow = launchPhase < syncWindowDuration - LEVEL_3_LAUNCH_TIMING_BUFFER;
+      launchWindow = launchPhase < syncWindowDuration - timingBuffer;
     }
 
     const masterPulse = slot === 0;
@@ -619,7 +745,7 @@ function getStrobePattern(arrayIndex, time = gameState.elapsedTime) {
       slot,
       phase,
       flashOn,
-      syncWindow: ownSyncBeat && phase < LEVEL_3_SYNC_WINDOW_PHASE,
+      syncWindow: ownSyncBeat && phase < syncWindowPhase,
       launchWindow,
       masterPulse,
       ownSyncBeat,
@@ -678,6 +804,53 @@ function getGearPosition(gear) {
 }
 
 function createGears() {
+  if (gameState.currentLevel === 4) {
+    const bankBlueprints = [
+      [
+        { offsetX: -20, offsetY: -28, radius: 17, teeth: 12, speed: 3.2 },
+        { offsetX: 15, offsetY: -56, radius: 13, teeth: 9, speed: -4.4 },
+        { offsetX: -7, offsetY: -82, radius: 10, teeth: 8, speed: 5.8 },
+        { offsetX: 14, offsetY: -102, radius: 8, teeth: 6, speed: -7.0 }
+      ],
+      [
+        { offsetX: -18, offsetY: -27, radius: 15, teeth: 10, speed: 4.6 },
+        { offsetX: 14, offsetY: -54, radius: 12, teeth: 8, speed: -6.2 },
+        { offsetX: -6, offsetY: -78, radius: 9, teeth: 7, speed: 7.9 },
+        { offsetX: 12, offsetY: -98, radius: 7, teeth: 6, speed: -9.5 }
+      ],
+      [
+        { offsetX: -17, offsetY: -26, radius: 14, teeth: 9, speed: 5.8 },
+        { offsetX: 13, offsetY: -52, radius: 11, teeth: 7, speed: -7.8 },
+        { offsetX: -5, offsetY: -75, radius: 9, teeth: 6, speed: 9.6 },
+        { offsetX: 11, offsetY: -94, radius: 7, teeth: 5, speed: -11.4 }
+      ],
+      [
+        { offsetX: -16, offsetY: -25, radius: 13, teeth: 8, speed: 7.0 },
+        { offsetX: 12, offsetY: -50, radius: 10, teeth: 7, speed: -9.2 },
+        { offsetX: -4, offsetY: -72, radius: 8, teeth: 6, speed: 11.4 },
+        { offsetX: 10, offsetY: -90, radius: 6, teeth: 5, speed: -13.6 }
+      ]
+    ];
+    const gears = [];
+
+    for (let arrayIndex = 0; arrayIndex < gameState.stroboscopes.length; arrayIndex += 1) {
+      const blueprints = bankBlueprints[arrayIndex] || bankBlueprints[0];
+      for (const blueprint of blueprints) {
+        gears.push({
+          ...blueprint,
+          arrayIndex,
+          speed: blueprint.speed * LEVEL_4_GEAR_SPEED_MULTIPLIER,
+          angle: arrayIndex * Math.PI / 4 + blueprints.indexOf(blueprint) * Math.PI / 6,
+          state: "spinning",
+          frozenUntil: 0,
+          synchronizedUntil: 0
+        });
+      }
+    }
+
+    return gears;
+  }
+
   if (gameState.currentLevel === 3) {
     const bankBlueprints = [
       [
@@ -743,7 +916,9 @@ function createGears() {
 
 function activateGearBank(arrayIndex) {
   const array = gameState.stroboscopes[arrayIndex];
-  const freezeDuration = gameState.currentLevel === 3 ? 2.2 : 1.25;
+  const freezeDuration = gameState.currentLevel === 4
+    ? 1.8
+    : gameState.currentLevel === 3 ? 2.2 : 1.25;
   for (const gear of gameState.gears) {
     if (gear.arrayIndex === arrayIndex) {
       gear.state = "frozen";
@@ -851,6 +1026,7 @@ function updateLevel3Sync() {
       gameState.elapsedTime - gameState.progress.level3TriLockStartedAt >= LEVEL_3_TRI_LOCK_DURATION
     ) {
       gameState.level3Complete = true;
+      gameState.level4Unlocked = true;
       gameState.level3Performance = {
         completionTime: gameState.elapsedTime,
         chuteThroughputs: getChuteThroughputs(),
@@ -871,7 +1047,7 @@ function updateLevel3Sync() {
         node.patternTag = "stabilized";
       }
       gameState.fractureScheduler.activePattern = "CRYO SEALED";
-      showStatus("LEVEL 03 COMPLETE - ALL GEAR SYSTEMS SYNCHRONIZED");
+      showStatus("LEVEL 03 COMPLETE - LEVEL 04 UNLOCKED");
     }
   } else {
     if (gameState.progress.level3TriLockStartedAt > 0 || dropped) {
@@ -881,6 +1057,106 @@ function updateLevel3Sync() {
       }
     }
   }
+}
+
+function registerLevel4LaneSync(arrayIndex) {
+  const systems = gameState.progress.level4Systems;
+  systems[arrayIndex] = true;
+  const activeSystems = systems.filter(Boolean).length;
+  if (gameState.progress.level4QuadLocked) {
+    showStatus("QUAD LOCK SECURED - BOOST CHUTES TO 420 / MIN");
+    return;
+  }
+  if (activeSystems === 4) {
+    if (gameState.progress.level4QuadLockStartedAt === 0) {
+      gameState.progress.level4QuadLockStartedAt = gameState.elapsedTime;
+    }
+    showStatus("ALL 4 ARRAYS SYNCED - HOLD QUAD-LOCK FOR 2.5S");
+    return;
+  }
+  showStatus(
+    `ARRAY ${String.fromCharCode(65 + arrayIndex)} GEAR SYSTEM FROZEN - ${activeSystems} / 4 ARRAYS SYNCED`
+  );
+}
+
+function updateLevel4Sync() {
+  if (gameState.currentLevel !== 4 || gameState.progress.level4QuadLocked) {
+    return;
+  }
+
+  const systems = gameState.progress.level4Systems;
+  let dropped = false;
+  for (let index = 0; index < gameState.stroboscopes.length; index += 1) {
+    const isActive = gameState.stroboscopes[index].activeUntil > gameState.elapsedTime;
+    if (systems[index] && !isActive) {
+      dropped = true;
+    }
+    systems[index] = isActive;
+  }
+
+  if (systems.every(Boolean)) {
+    if (gameState.progress.level4QuadLockStartedAt === 0) {
+      gameState.progress.level4QuadLockStartedAt = gameState.elapsedTime;
+    } else if (
+      gameState.elapsedTime - gameState.progress.level4QuadLockStartedAt >= LEVEL_4_QUAD_LOCK_DURATION
+    ) {
+      gameState.progress.level4QuadLocked = true;
+      for (const array of gameState.stroboscopes) {
+        array.activeUntil = Number.POSITIVE_INFINITY;
+      }
+      for (const gear of gameState.gears) {
+        gear.state = "frozen";
+        gear.frozenUntil = Number.POSITIVE_INFINITY;
+        gear.synchronizedUntil = Number.POSITIVE_INFINITY;
+      }
+      showStatus("QUAD-ARRAY LOCK COMPLETE - BALANCE CHUTES TO 420 / MIN");
+    }
+  } else if (gameState.progress.level4QuadLockStartedAt > 0 || dropped) {
+    gameState.progress.level4QuadLockStartedAt = 0;
+    if (dropped) {
+      showStatus("ARRAY DRIFT DETECTED - RE-SYNC EXPIRED BANK");
+    }
+  }
+}
+
+function updateLevel4Completion() {
+  if (
+    gameState.currentLevel !== 4 ||
+    gameState.level4Complete ||
+    !gameState.progress.level4QuadLocked
+  ) {
+    return;
+  }
+
+  const { chuteThroughputs, balancePercent } = getLevel2OutputMetrics();
+  const bothChutesAtTarget = chuteThroughputs.every(
+    (throughput) => throughput >= LEVEL_4_CHUTE_TARGET
+  );
+  if (!bothChutesAtTarget || balancePercent > LEVEL_4_BALANCE_TOLERANCE * 100) {
+    return;
+  }
+
+  const completionTime = gameState.elapsedTime;
+  const grade = balancePercent <= 1 && completionTime <= 150
+    ? "APEX"
+    : balancePercent <= 2 && completionTime <= 260
+      ? "ELITE"
+      : "EXTREME";
+  gameState.level4Complete = true;
+  gameState.level4Performance = {
+    grade,
+    completionTime,
+    chuteThroughputs,
+    balancePercent
+  };
+  for (const node of getLevel3FractureNodes()) {
+    node.stabilizedUntil = Number.POSITIVE_INFINITY;
+    node.state = "stabilized";
+    node.stateEndsAt = Number.POSITIVE_INFINITY;
+    node.patternTag = "stabilized";
+  }
+  gameState.fractureScheduler.activePattern = "CRYO SEALED";
+  showStatus(`LEVEL 04 COMPLETE - ${grade} FLOW - EXTREME VAULT MASTERED`);
 }
 
 function updateLevel2Sequence() {
@@ -919,9 +1195,13 @@ function activateStroboscope(disc) {
   const array = gameState.stroboscopes[arrayIndex];
   const target = getStroboscopePositions()[arrayIndex];
 
-  const activeDuration = gameState.currentLevel === 3 ? LEVEL_3_ACTIVE_DURATION : 8;
+  const activeDuration = gameState.currentLevel === 4
+    ? LEVEL_4_ACTIVE_DURATION
+    : gameState.currentLevel === 3 ? LEVEL_3_ACTIVE_DURATION : 8;
+  const keepLocked = (gameState.currentLevel === 3 && gameState.level3Complete) ||
+    (gameState.currentLevel === 4 && gameState.progress.level4QuadLocked);
   array.aligned = false;
-  array.activeUntil = gameState.level3Complete
+  array.activeUntil = keepLocked
     ? Number.POSITIVE_INFINITY
     : gameState.elapsedTime + activeDuration;
   activateGearBank(arrayIndex);
@@ -948,12 +1228,15 @@ function activateStroboscope(disc) {
     } else if (gameState.currentLevel === 3) {
       stabilizeFractureCluster(arrayIndex);
       registerLevel3LaneSync(arrayIndex);
+    } else if (gameState.currentLevel === 4) {
+      stabilizeFractureCluster(arrayIndex);
+      registerLevel4LaneSync(arrayIndex);
     }
   } else {
     showStatus("LANE GEARS NOT FROZEN - RETRY SYNC");
   }
 
-  recordSupply(158);
+  recordSupply(gameState.currentLevel === 4 ? 170 : 158);
   gameState.freezeCount += 1;
   gameState.freezeEffect = {
     startedAt: gameState.elapsedTime,
@@ -1033,7 +1316,10 @@ function updateBoardingGapTimers() {
 
 function updateGears(deltaTime) {
   for (const gear of gameState.gears) {
-    if (gameState.currentLevel === 3 && gameState.level3Complete) {
+    if (
+      (gameState.currentLevel === 3 && gameState.level3Complete) ||
+      (gameState.currentLevel === 4 && (gameState.progress.level4QuadLocked || gameState.level4Complete))
+    ) {
       gear.state = "frozen";
       continue;
     }
@@ -1231,7 +1517,9 @@ function getRequiredGearFreezeCount(arrayIndex) {
 
 function areRequiredGearsFrozen(arrayIndex) {
   const requiredGears = gameState.gears.filter((gear) => gear.arrayIndex === arrayIndex);
-  const requiredCount = gameState.currentLevel === 3 ? 3 : REQUIRED_GEAR_COUNT;
+  const requiredCount = gameState.currentLevel === 4
+    ? 4
+    : gameState.currentLevel === 3 ? 3 : REQUIRED_GEAR_COUNT;
   return requiredGears.length === requiredCount &&
     requiredGears.every((gear) => gear.state === "frozen");
 }
@@ -1318,6 +1606,7 @@ function updateLevel2Hud() {
   hudElements.completion.hidden = !gameState.level2Complete;
   hudElements.enterLevel2.hidden = gameState.level2Complete;
   hudElements.enterLevel3.hidden = !gameState.level3Unlocked;
+  hudElements.enterLevel4.hidden = true;
 }
 
 function updateLevel3Hud() {
@@ -1450,11 +1739,160 @@ function updateLevel3Hud() {
     hudElements.completionDetail.textContent =
       `TRI-ARRAY HARMONIC LOCK · ${gameState.level3Performance.totalThroughput} / MIN · ` +
       `${formatLevelTime(gameState.level3Performance.completionTime)}`;
-    hudElements.completionUnlock.textContent = "ALL GEAR SYSTEMS FROZEN";
+    hudElements.completionUnlock.textContent = "LEVEL 04 UNLOCKED";
   }
   hudElements.completion.hidden = !gameState.level3Complete;
   hudElements.enterLevel2.hidden = true;
   hudElements.enterLevel3.hidden = true;
+  hudElements.enterLevel4.hidden = !gameState.level4Unlocked;
+}
+
+function updateLevel4Hud() {
+  const systems = gameState.progress.level4Systems;
+  const activeSystems = systems.filter(Boolean).length;
+  const quadLocked = gameState.progress.level4QuadLocked;
+  const bankStates = [0, 1, 2, 3].map((index) => getGearBankState(index));
+  const arrayStates = [0, 1, 2, 3].map((index) => getShutterState(index));
+  const zones = getShutterAlignmentZones();
+  const discAligned = zones.map((zone) => {
+    const disc = gameState.discs.find((item) => item.homeIndex === zone.arrayIndex);
+    return Boolean(disc && isDiscPositioned(disc, zone.arrayIndex));
+  });
+  const alignedCount = discAligned.filter(Boolean).length;
+  const masterClock = getLevel3MasterClock();
+  const masterBeatLabel = masterClock.slot === 0
+    ? "MASTER"
+    : `SYNC ${String.fromCharCode(64 + masterClock.slot)}`;
+  const quadLockElapsed = quadLocked
+    ? LEVEL_4_QUAD_LOCK_DURATION
+    : activeSystems === 4 && gameState.progress.level4QuadLockStartedAt > 0
+      ? Math.min(
+          LEVEL_4_QUAD_LOCK_DURATION,
+          Math.max(0, gameState.elapsedTime - gameState.progress.level4QuadLockStartedAt)
+        )
+      : 0;
+  const { chuteThroughputs, balancePercent } = gameState.level4Performance || getLevel2OutputMetrics();
+  const chuteAReady = chuteThroughputs[0] >= LEVEL_4_CHUTE_TARGET;
+  const chuteBReady = chuteThroughputs[1] >= LEVEL_4_CHUTE_TARGET;
+  const bothChutesReady = chuteAReady && chuteBReady;
+  const balanceReady = bothChutesReady && balancePercent <= LEVEL_4_BALANCE_TOLERANCE * 100;
+  const completedObjectives = Number(quadLocked) + Number(chuteAReady) + Number(chuteBReady) + Number(balanceReady);
+  const fractures = getFrostFractures();
+  const dangerCount = fractures.filter((fracture) => fracture.state === "danger").length;
+  const warningCount = fractures.filter((fracture) => fracture.state === "warning").length;
+  const stabilizedCount = fractures.filter((fracture) => fracture.state === "stabilized").length;
+  const safeCount = fractures.length - dangerCount;
+  const fractureState = dangerCount > 0 ? "danger" : warningCount > 0 ? "warning" : "active";
+  const gearState = bankStates.every((state) => state === "frozen")
+    ? "frozen"
+    : bankStates.includes("frozen")
+      ? "frozen"
+      : bankStates.includes("synchronized") ? "synchronized" : "spinning";
+  const arrayState = quadLocked
+    ? "active"
+    : arrayStates.some((array) => array.state === "active")
+      ? "active"
+      : arrayStates.some((array) => array.state === "warning") ? "warning" : "idle";
+  const tutorialStep = gameState.level4Complete
+    ? "LEVEL 04 COMPLETE"
+    : quadLocked
+      ? "DRIVE CHUTES TO 420 / MIN"
+      : activeSystems === 4
+        ? `QUAD-LOCK ${quadLockElapsed.toFixed(1)} / ${LEVEL_4_QUAD_LOCK_DURATION.toFixed(1)}S`
+        : alignedCount < 4
+          ? "CROSS-ALIGN 4 DISCS"
+          : "FIRE RESTRICTED CADENCE";
+  const instructions = gameState.statusUntil > gameState.elapsedTime
+    ? gameState.statusMessage
+    : gameState.level4Complete
+      ? `Extreme Vault mastered with ${gameState.level4Performance.grade} flow. All four gear systems and distribution chutes are locked.`
+      : quadLocked
+        ? `Quad-lock secured. Keep firing arrays or crossing safe fractures until both chutes hit ${LEVEL_4_CHUTE_TARGET}/min within 3%.`
+        : activeSystems === 4
+          ? "All four arrays synced. Hold simultaneous lock for 2.5 seconds."
+          : "Cross-position inner discs (B→POS B, C→POS C) and outer discs (A, D), then fire during tight 5-beat sync cues.";
+
+  setHudStatus(
+    hudElements.gearState,
+    quadLocked ? "ALL 4 SYSTEMS FROZEN" : `${activeSystems} / 4 SYSTEMS SYNCED`,
+    gearState
+  );
+  setHudText(
+    hudElements.gearDetail,
+    `A ${bankStates[0].slice(0, 4).toUpperCase()} · B ${bankStates[1].slice(0, 4).toUpperCase()} · C ${bankStates[2].slice(0, 4).toUpperCase()} · D ${bankStates[3].slice(0, 4).toUpperCase()}`
+  );
+  setHudStatus(
+    hudElements.arrayState,
+    activeSystems === 4 && !quadLocked
+      ? `QUAD-LOCK ${quadLockElapsed.toFixed(1)} / 2.5S`
+      : `${activeSystems} / 4 ARRAYS SYNCED`,
+    arrayState
+  );
+  setHudText(
+    hudElements.arrayDetail,
+    `ALIGNED ${alignedCount} / 4 · CADENCE ${masterBeatLabel}`
+  );
+  setHudText(hudElements.levelHeading, "LEVEL 04 · EXTREME VAULT");
+  hudElements.progress.setAttribute("aria-label", "Level 04 extreme vault objectives");
+  if (hudElements.progress.max !== 4) {
+    hudElements.progress.max = 4;
+  }
+  if (hudElements.progress.value !== completedObjectives) {
+    hudElements.progress.value = completedObjectives;
+  }
+  setHudText(hudElements.progressLabel, `${completedObjectives} / 4`);
+  setHudStatus(
+    hudElements.tutorialStep,
+    tutorialStep,
+    gameState.level4Complete || quadLocked ? "active" : "warning"
+  );
+  setHudText(
+    hudElements.alignmentProgress,
+    `QUAD LOCK ${Number(quadLocked)} / 1 · POS ${alignedCount} / 4`
+  );
+  setHudText(
+    hudElements.freezeProgress,
+    `CHUTE A ${Math.floor(chuteThroughputs[0])} / ${LEVEL_4_CHUTE_TARGET}`
+  );
+  setHudText(
+    hudElements.crossingProgress,
+    `CHUTE B ${Math.floor(chuteThroughputs[1])} / ${LEVEL_4_CHUTE_TARGET}`
+  );
+  setHudText(
+    hudElements.distributionStatus,
+    bothChutesReady
+      ? `EXTREME BALANCE Δ ${balancePercent.toFixed(1)}% · LIMIT ≤3.0% · ${balanceReady ? "PASSED" : "REQUIRED"}`
+      : `EXTREME TARGET · ${LEVEL_4_CHUTE_TARGET} / MIN EACH · LIMIT ≤3.0%`
+  );
+  setHudStatus(
+    hudElements.fractureState,
+    gameState.level4Complete
+      ? "ALL DECKS CRYO-SEALED"
+      : dangerCount > 0
+        ? `${dangerCount} RUPTURE${dangerCount > 1 ? "S" : ""} · ${safeCount} SAFE`
+        : warningCount > 0
+          ? `${warningCount} WARNING · ${gameState.fractureScheduler.activePattern}`
+          : stabilizedCount > 0
+            ? `${stabilizedCount} SEALED · SAFE NAVIGATION`
+            : "ALL DECKS STABLE",
+    fractureState
+  );
+  setHudText(
+    hudElements.fractureDetail,
+    `${gameState.fractureScheduler.activePattern} · CROSSINGS ${gameState.fractureScheduler.safeCrossings} · SYNC TO SEAL`
+  );
+  setHudText(hudElements.instructions, instructions);
+  if (gameState.level4Complete && gameState.level4Performance) {
+    hudElements.completionTitle.textContent = "LEVEL 04 COMPLETE";
+    hudElements.completionDetail.textContent =
+      `${gameState.level4Performance.grade} FLOW · A ${chuteThroughputs[0]} / B ${chuteThroughputs[1]} · ` +
+      `Δ ${balancePercent.toFixed(1)}% · ${formatLevelTime(gameState.level4Performance.completionTime)}`;
+    hudElements.completionUnlock.textContent = "EXTREME VAULT MASTERED";
+  }
+  hudElements.completion.hidden = !gameState.level4Complete;
+  hudElements.enterLevel2.hidden = true;
+  hudElements.enterLevel3.hidden = true;
+  hudElements.enterLevel4.hidden = true;
 }
 
 function getShutterState(arrayIndex) {
@@ -1494,6 +1932,10 @@ function updateHud() {
   }
   if (gameState.currentLevel === 3) {
     updateLevel3Hud();
+    return;
+  }
+  if (gameState.currentLevel === 4) {
+    updateLevel4Hud();
     return;
   }
 
@@ -1565,15 +2007,17 @@ function updateHud() {
   hudElements.completion.hidden = !gameState.level2Unlocked;
   hudElements.enterLevel2.disabled = !gameState.level2Unlocked;
   hudElements.enterLevel3.hidden = true;
+  hudElements.enterLevel4.hidden = true;
 }
 
 function getPlayerTargetArrayIndex() {
   if (gameState.stroboscopes.length === 1) {
     return 0;
   }
-  if (gameState.currentLevel === 3) {
+  if (gameState.currentLevel >= 3) {
+    const laneCount = gameState.currentLevel === 4 ? 4 : 3;
     const playerCenterX = gameState.player.x + gameState.player.width / 2;
-    return Math.min(2, Math.floor(playerCenterX / gameState.width * 3));
+    return Math.min(laneCount - 1, Math.floor(playerCenterX / gameState.width * laneCount));
   }
   return gameState.player.facing < 0 ? 0 : 1;
 }
@@ -1605,11 +2049,11 @@ function launchNearestDisc() {
     return;
   }
 
-  if (gameState.currentLevel === 3) {
+  if (gameState.currentLevel >= 3) {
     targetIndex = nearestDisc.homeIndex;
   }
 
-  if (gameState.currentLevel === 3 && !isDiscPositioned(nearestDisc, targetIndex)) {
+  if (gameState.currentLevel >= 3 && !isDiscPositioned(nearestDisc, targetIndex)) {
     const zone = getShutterAlignmentZones()[targetIndex];
     const delta = Math.round(zone.x - nearestDisc.x);
     const directionLabel = delta > 0 ? "RIGHT" : "LEFT";
@@ -1747,7 +2191,7 @@ function updateDiscs(deltaTime) {
       }
 
       if (disc.grounded) {
-        const inAlignmentCradle = gameState.currentLevel === 3 &&
+        const inAlignmentCradle = gameState.currentLevel >= 3 &&
           isDiscPositioned(disc, disc.homeIndex);
         const friction = (inAlignmentCradle ? 1250 : 720) * deltaTime;
         disc.velocityX = Math.abs(disc.velocityX) <= friction
@@ -1919,13 +2363,14 @@ function update(deltaTime) {
   }
 
   if (
-    gameState.currentLevel === 3 &&
+    gameState.currentLevel >= 3 &&
     wasGrounded &&
     player.grounded
   ) {
     const currentCenterX = player.x + player.width / 2;
     const platforms = getPlatforms();
     const nodes = getLevel3FractureNodes();
+    const crossingReward = gameState.currentLevel === 4 ? 30 : 25;
     for (const fracture of fractures) {
       if (fracture.state !== "stable" && fracture.state !== "stabilized") {
         continue;
@@ -1941,9 +2386,9 @@ function update(deltaTime) {
       if (isOnPlatform && crossedFracture && node && gameState.elapsedTime - node.lastCrossedAt > 3) {
         node.lastCrossedAt = gameState.elapsedTime;
         gameState.fractureScheduler.safeCrossings += 1;
-        recordSupply(25);
+        recordSupply(crossingReward);
         if (gameState.statusUntil <= gameState.elapsedTime) {
-          showStatus("SAFE NAVIGATION - +25 CRYO SUPPLY");
+          showStatus(`SAFE NAVIGATION - +${crossingReward} CRYO SUPPLY`);
         }
         break;
       }
@@ -1986,6 +2431,8 @@ function update(deltaTime) {
   updateLevel2Sequence();
   updateLevel2Completion();
   updateLevel3Sync();
+  updateLevel4Sync();
+  updateLevel4Completion();
   updateLevel3Fractures();
   updateHud();
 }
@@ -2518,8 +2965,14 @@ function drawStroboscope(array, target, index) {
   const pattern = getStrobePattern(index);
   const syncReady = gameState.currentLevel >= 2 && pattern.syncWindow;
   const fireCue = gameState.currentLevel >= 2 && pattern.launchWindow;
-  const isLevel3 = gameState.currentLevel === 3;
-  const needsAlign = isLevel3 && !pattern.discAligned && !isActive && !gameState.level3Complete;
+  const isMultiVault = gameState.currentLevel >= 3;
+  const levelLocked = gameState.currentLevel === 4
+    ? gameState.progress.level4QuadLocked
+    : gameState.level3Complete;
+  const activeDuration = gameState.currentLevel === 4
+    ? LEVEL_4_ACTIVE_DURATION
+    : LEVEL_3_ACTIVE_DURATION;
+  const needsAlign = isMultiVault && !pattern.discAligned && !isActive && !levelLocked;
   const pulse = isActive ? 0.7 + Math.sin(gameState.elapsedTime * 12) * 0.3 : 0.35;
 
   context.save();
@@ -2551,11 +3004,11 @@ function drawStroboscope(array, target, index) {
   context.fill();
   for (let light = 0; light < 3; light += 1) {
     const lightY = -11 + light * 11;
-    const selected = isLevel3
-      ? pattern.allArraysLocked || pattern.masterPulse || pattern.ownSyncBeat || pattern.slot - 1 === light
+    const selected = isMultiVault
+      ? pattern.allArraysLocked || pattern.masterPulse || pattern.ownSyncBeat || ((pattern.slot - 1 + 3) % 3 === light)
       : pattern.slot === 3 || pattern.slot === light;
     const illuminated = selected && pattern.flashOn;
-    const isCrossLaneTick = isLevel3 && !pattern.allArraysLocked && !pattern.masterPulse && !pattern.ownSyncBeat;
+    const isCrossLaneTick = isMultiVault && !pattern.allArraysLocked && !pattern.masterPulse && !pattern.ownSyncBeat;
     context.beginPath();
     context.arc(0, lightY, 3.2, 0, Math.PI * 2);
     context.fillStyle = illuminated
@@ -2571,10 +3024,10 @@ function drawStroboscope(array, target, index) {
     context.shadowBlur = 0;
   }
 
-  if (isLevel3 && isActive && !gameState.level3Complete && Number.isFinite(array.activeUntil)) {
+  if (isMultiVault && isActive && !levelLocked && Number.isFinite(array.activeUntil)) {
     const remainingRatio = Math.max(
       0,
-      Math.min(1, (array.activeUntil - gameState.elapsedTime) / LEVEL_3_ACTIVE_DURATION)
+      Math.min(1, (array.activeUntil - gameState.elapsedTime) / activeDuration)
     );
     context.beginPath();
     context.arc(0, 0, 26, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * remainingRatio);
@@ -2592,7 +3045,7 @@ function drawStroboscope(array, target, index) {
   }
   context.fillStyle = fireCue
     ? "#ffd278"
-    : array.aligned || (isLevel3 && gameState.level3Complete)
+    : array.aligned || (isMultiVault && levelLocked)
       ? "#c4ffff"
       : isActive
         ? "#aaffff"
@@ -2602,7 +3055,7 @@ function drawStroboscope(array, target, index) {
   const targetLabel = gameState.currentLevel >= 2
     ? `LANE ${String.fromCharCode(65 + index)}`
     : "ARRAY";
-  const stateLabel = isLevel3 && (gameState.level3Complete || (pattern.allArraysLocked && isActive))
+  const stateLabel = isMultiVault && (levelLocked || (pattern.allArraysLocked && isActive))
     ? "LOCKED"
     : array.aligned
       ? "LOCK"
@@ -2614,13 +3067,13 @@ function drawStroboscope(array, target, index) {
             ? "SYNC"
             : isActive
               ? "SYNCED"
-              : pattern.slot === 3 && !isLevel3 ? "SYNC" : targetLabel;
+              : pattern.slot === 3 && !isMultiVault ? "SYNC" : targetLabel;
   context.fillText(stateLabel, 0, 34);
   context.restore();
 }
 
 function drawShutterDisc(disc) {
-  const isLevel3Aligned = gameState.currentLevel === 3 &&
+  const isLevel3Aligned = gameState.currentLevel >= 3 &&
     disc.state === "idle" &&
     isDiscPositioned(disc, disc.homeIndex);
 
@@ -2689,7 +3142,9 @@ function drawFreezeEffect() {
     (effect.activeUntil - gameState.elapsedTime) /
       (effect.activeUntil - effect.startedAt)
   );
-  const laneCount = gameState.currentLevel === 3 ? 3 : gameState.currentLevel === 2 ? 2 : 1;
+  const laneCount = gameState.currentLevel === 4
+    ? 4
+    : gameState.currentLevel === 3 ? 3 : gameState.currentLevel === 2 ? 2 : 1;
   const laneWidth = gameState.width / laneCount;
   const laneX = Math.floor(effect.x / laneWidth) * laneWidth;
   const maxRadius = Math.max(laneWidth, gameState.height) * 0.9;
@@ -2897,19 +3352,20 @@ function drawShutterAlignmentZones() {
 }
 
 function drawLevel3SyncBus(pipeY) {
-  if (gameState.currentLevel !== 3) {
+  if (gameState.currentLevel < 3) {
     return;
   }
 
   const targets = getStroboscopePositions();
   const clock = getLevel3MasterClock();
-  const allActive = gameState.level3Complete ||
+  const isLevel4 = gameState.currentLevel === 4;
+  const allActive = (isLevel4 ? gameState.progress.level4QuadLocked : gameState.level3Complete) ||
     gameState.stroboscopes.every((array) => array.activeUntil > gameState.elapsedTime);
 
   context.save();
   context.beginPath();
   context.moveTo(targets[0].x, pipeY);
-  context.lineTo(targets[2].x, pipeY);
+  context.lineTo(targets[targets.length - 1].x, pipeY);
   context.strokeStyle = allActive
     ? "rgba(125, 255, 231, 0.9)"
     : clock.slot === 0 && clock.phase < 0.65
@@ -2918,7 +3374,7 @@ function drawLevel3SyncBus(pipeY) {
   context.lineWidth = allActive || clock.slot === 0 ? 4 : 2.5;
   context.stroke();
 
-  if (!allActive && clock.slot >= 1 && clock.slot <= 3) {
+  if (!allActive && clock.slot >= 1 && clock.slot <= targets.length) {
     const activeTarget = targets[clock.slot - 1];
     context.beginPath();
     context.arc(activeTarget.x, pipeY, 9, 0, Math.PI * 2);
@@ -2942,6 +3398,31 @@ function drawLevel3SyncBus(pipeY) {
 }
 
 function drawLaneLabels(platforms) {
+  if (gameState.currentLevel === 4) {
+    const zones = getShutterAlignmentZones();
+    const deckLabels = [
+      { platform: platforms[0], text: zones[0].systemLabel },
+      { platform: platforms[2], text: zones[1].systemLabel },
+      { platform: platforms[3], text: zones[2].systemLabel },
+      { platform: platforms[5], text: zones[3].systemLabel }
+    ];
+    context.save();
+    context.fillStyle = "#83ddec";
+    context.font = "700 7px system-ui, sans-serif";
+    context.letterSpacing = "0.8px";
+    context.textAlign = "center";
+    for (const item of deckLabels) {
+      context.fillText(item.text, item.platform.x + item.platform.width / 2, item.platform.y - 12);
+    }
+    context.fillStyle = "#6dbbc9";
+    context.font = "700 6px system-ui, sans-serif";
+    context.letterSpacing = "0.5px";
+    context.fillText("CATWALK", platforms[1].x + platforms[1].width / 2, platforms[1].y - 8);
+    context.fillText("CATWALK", platforms[4].x + platforms[4].width / 2, platforms[4].y - 8);
+    context.restore();
+    return;
+  }
+
   if (gameState.currentLevel === 3) {
     const lanePlatforms = [platforms[0], platforms[2], platforms[4]];
     const zones = getShutterAlignmentZones();
@@ -3071,42 +3552,38 @@ function render() {
   const platforms = getPlatforms();
   if (gameState.currentLevel === 2) {
     drawPipe(width * 0.5, height * 0.57, width * 0.5, platforms[2].y, 7);
-  } else if (gameState.currentLevel === 3) {
+  } else if (gameState.currentLevel >= 3) {
     const targets = getStroboscopePositions();
     for (const target of targets) {
       drawPipe(target.x, pipeY, target.x, target.y - 28, 5);
     }
     drawLevel3SyncBus(pipeY);
     const nodes = getLevel3FractureNodes();
-    for (let laneIndex = 0; laneIndex < 2; laneIndex += 1) {
-      const lane = platforms[laneIndex * 2];
-      const transfer = platforms[laneIndex * 2 + 1];
-      const nextLane = platforms[laneIndex * 2 + 2];
+    const links = gameState.currentLevel === 4
+      ? [[0, 1], [1, 2], [2, 3], [3, 4], [4, 5]]
+      : [[0, 1], [1, 2], [2, 3], [3, 4]];
+    for (const [firstIndex, secondIndex] of links) {
+      const first = platforms[firstIndex];
+      const second = platforms[secondIndex];
       drawPipe(
-        lane.x + lane.width,
-        lane.y + 7,
-        transfer.x,
-        transfer.y + 7,
+        first.x + first.width,
+        first.y + 7,
+        second.x,
+        second.y + 7,
         4
       );
-      drawPipe(
-        transfer.x + transfer.width,
-        transfer.y + 7,
-        nextLane.x,
-        nextLane.y + 7,
-        4
-      );
-      const linkStates = [nodes[laneIndex * 2], nodes[laneIndex * 2 + 1], nodes[laneIndex * 2 + 2]];
-      const hasHazard = linkStates.some((node) => node && (node.state === "warning" || node.state === "danger"));
-      const allSealed = linkStates.every((node) => node && node.state === "stabilized");
-      if (hasHazard || allSealed) {
+      const firstNode = nodes[firstIndex];
+      const secondNode = nodes[secondIndex];
+      const hasHazard = (firstNode && (firstNode.state === "warning" || firstNode.state === "danger")) ||
+        (secondNode && (secondNode.state === "warning" || secondNode.state === "danger"));
+      const bothSealed = firstNode && secondNode &&
+        firstNode.state === "stabilized" && secondNode.state === "stabilized";
+      if (hasHazard || bothSealed) {
         context.save();
         context.beginPath();
-        context.moveTo(lane.x + lane.width, lane.y + 7);
-        context.lineTo(transfer.x, transfer.y + 7);
-        context.moveTo(transfer.x + transfer.width, transfer.y + 7);
-        context.lineTo(nextLane.x, nextLane.y + 7);
-        context.strokeStyle = allSealed
+        context.moveTo(first.x + first.width, first.y + 7);
+        context.lineTo(second.x, second.y + 7);
+        context.strokeStyle = bothSealed
           ? "rgba(125, 255, 231, 0.85)"
           : "rgba(255, 198, 92, 0.72)";
         context.lineWidth = 2;
@@ -3257,6 +3734,7 @@ function enterLevel3() {
 
   gameState.currentLevel = 3;
   gameState.level3Complete = false;
+  gameState.level4Unlocked = false;
   gameState.level3Performance = null;
   gameState.elapsedTime = 0;
   gameState.lastFrameTime = 0;
@@ -3323,8 +3801,87 @@ function enterLevel3() {
   render();
 }
 
+function enterLevel4() {
+  if (!gameState.level4Unlocked || gameState.currentLevel !== 3) {
+    return;
+  }
+
+  gameState.currentLevel = 4;
+  gameState.level4Complete = false;
+  gameState.level4Performance = null;
+  gameState.elapsedTime = 0;
+  gameState.lastFrameTime = 0;
+  gameState.supplyEvents = [];
+  gameState.nextChuteForRemainder = 0;
+  gameState.stroboscopes = [
+    { side: "left", activeUntil: 0, aligned: false },
+    { side: "mid-left", activeUntil: 0, aligned: false },
+    { side: "mid-right", activeUntil: 0, aligned: false },
+    { side: "right", activeUntil: 0, aligned: false }
+  ];
+  gameState.gears = createGears();
+  gameState.discs = [
+    createShutterDisc(0.1, 0.2, 0),
+    createShutterDisc(0.55, -0.25, 1),
+    createShutterDisc(0.45, 0.35, 2),
+    createShutterDisc(0.9, -0.4, 3)
+  ];
+  gameState.boardingGaps = [];
+  gameState.progress = {
+    aligned: false,
+    frozen: false,
+    safeCrossing: false,
+    level2Systems: [false, false],
+    level2Sequence: {
+      step: 0,
+      leftSyncedAt: 0,
+      dualLockStartedAt: 0
+    },
+    level3Systems: [false, false, false],
+    level3TriLockStartedAt: 0,
+    level4Systems: [false, false, false, false],
+    level4QuadLockStartedAt: 0,
+    level4QuadLocked: false
+  };
+  gameState.fractureCycleStartedAt = null;
+  gameState.fractureNodes = createLevel3FractureNodes();
+  gameState.fractureScheduler = {
+    nextPatternAt: 1.0,
+    activePattern: "SURGE STANDBY",
+    lastPatternIndex: -1,
+    breachCount: 0,
+    lastBreachAt: -10,
+    safeCrossings: 0
+  };
+  gameState.fractureImpact = {
+    x: 0,
+    y: 0,
+    activeUntil: 0
+  };
+  gameState.player.x = gameState.width * 0.06;
+  gameState.player.y = getFloorY() - gameState.player.height;
+  gameState.player.velocityX = 0;
+  gameState.player.velocityY = 0;
+  gameState.player.grounded = true;
+  gameState.player.facing = 1;
+  gameState.player.walkTime = 0;
+  gameState.statusMessage = "";
+  gameState.statusUntil = 0;
+  gameState.freezeEffect.activeUntil = 0;
+  for (const chute of gameState.outputChutes) {
+    chute.flashUntil = 0;
+  }
+  hudElements.headerBay.textContent = "EXTREME VAULT · HIGH-SPEED SYSTEMS ONLINE";
+  hudElements.headerLevel.textContent = "LEVEL 04 / EXTREME VAULT";
+  canvas.setAttribute("aria-label", "Level 04 extreme cryogenic vault with four stroboscope arrays and dual chutes");
+  document.title = "Level 04 Extreme Vault | Cryogenic Storage Vault";
+  updateHud();
+  render();
+}
+
 hudElements.enterLevel2.addEventListener("click", enterLevel2);
 hudElements.enterLevel3.addEventListener("click", enterLevel3);
+hudElements.enterLevel4.addEventListener("click", enterLevel4);
 
 const controlKeys = new Set([
   "ArrowUp",

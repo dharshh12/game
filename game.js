@@ -9,6 +9,8 @@ const LEVEL_2_SYNC_WINDOW_PHASE = 0.28;
 const LEVEL_2_LAUNCH_TIMING_BUFFER = 0.05;
 const LEVEL_2_SEQUENCE_WINDOW = 5;
 const LEVEL_2_DUAL_LOCK_DURATION = 2;
+const LEVEL_2_CHUTE_TARGET = 300;
+const LEVEL_2_BALANCE_TOLERANCE = 0.05;
 const hudElements = {
   playerState: document.querySelector("#hud-player-state"),
   playerDetail: document.querySelector("#hud-player-detail"),
@@ -37,6 +39,9 @@ const hudElements = {
   fractureDetail: document.querySelector("#hud-fracture-detail"),
   instructions: document.querySelector("#hud-tutorial-instructions"),
   completion: document.querySelector("#level-completion"),
+  completionTitle: document.querySelector("#completion-title"),
+  completionDetail: document.querySelector("#completion-detail"),
+  completionUnlock: document.querySelector("#completion-unlock"),
   enterLevel2: document.querySelector("#enter-level-2"),
   headerBay: document.querySelector("#header-bay-label"),
   headerLevel: document.querySelector("#header-level-label")
@@ -69,6 +74,9 @@ const gameState = {
   fractureCycleStartedAt: null,
   levelComplete: false,
   level2Unlocked: false,
+  level2Complete: false,
+  level3Unlocked: false,
+  level2Performance: null,
   progress: {
     aligned: false,
     frozen: false,
@@ -622,6 +630,62 @@ function updateOutputHud() {
   setHudText(hudElements.distributionStatus, distributionStatus);
 }
 
+function getLevel2OutputMetrics() {
+  const chuteThroughputs = getChuteThroughputs();
+  const totalThroughput = chuteThroughputs[0] + chuteThroughputs[1];
+  const balancePercent = totalThroughput > 0
+    ? Math.abs(chuteThroughputs[0] - chuteThroughputs[1]) / totalThroughput * 100
+    : 0;
+
+  return { chuteThroughputs, balancePercent };
+}
+
+function formatLevelTime(seconds) {
+  const wholeSeconds = Math.floor(seconds);
+  const minutes = Math.floor(wholeSeconds / 60);
+  const remainingSeconds = String(wholeSeconds % 60).padStart(2, "0");
+  return `${minutes}:${remainingSeconds}`;
+}
+
+function updateLevel2Completion() {
+  if (
+    gameState.currentLevel !== 2 ||
+    gameState.level2Complete ||
+    gameState.progress.level2Sequence.step !== 3
+  ) {
+    return;
+  }
+
+  const { chuteThroughputs, balancePercent } = getLevel2OutputMetrics();
+  const bothChutesAtTarget = chuteThroughputs.every(
+    (throughput) => throughput >= LEVEL_2_CHUTE_TARGET
+  );
+  if (!bothChutesAtTarget || balancePercent > LEVEL_2_BALANCE_TOLERANCE * 100) {
+    return;
+  }
+
+  const completionTime = gameState.elapsedTime;
+  const grade = balancePercent <= 1 && completionTime <= 120
+    ? "PERFECT"
+    : balancePercent <= 3 && completionTime <= 240
+      ? "EXCELLENT"
+      : "STABLE";
+  gameState.level2Complete = true;
+  gameState.level3Unlocked = true;
+  gameState.level2Performance = {
+    grade,
+    completionTime,
+    chuteThroughputs,
+    balancePercent
+  };
+  hudElements.completionTitle.textContent = "LEVEL 02 COMPLETE";
+  hudElements.completionDetail.textContent =
+    `${grade} FLOW · A ${chuteThroughputs[0]} / B ${chuteThroughputs[1]} · ` +
+    `Δ ${balancePercent.toFixed(1)}% · ${formatLevelTime(completionTime)}`;
+  hudElements.completionUnlock.textContent = "LEVEL 03 UNLOCKED";
+  showStatus(`LEVEL 02 COMPLETE - ${grade} FLOW - LEVEL 03 UNLOCKED`);
+}
+
 function getGearBankState(arrayIndex) {
   const gears = gameState.gears.filter((gear) => gear.arrayIndex === arrayIndex);
   if (gears.some((gear) => gear.state === "frozen")) {
@@ -651,16 +715,24 @@ function updateLevel2Hud() {
   const leftArray = getShutterState(0);
   const rightArray = getShutterState(1);
   const sequence = gameState.progress.level2Sequence;
-  const elapsedDualLock = Math.min(
-    LEVEL_2_DUAL_LOCK_DURATION,
-    Math.max(0, gameState.elapsedTime - sequence.dualLockStartedAt)
-  );
+  const { chuteThroughputs, balancePercent } = gameState.level2Performance || getLevel2OutputMetrics();
+  const chuteAReady = chuteThroughputs[0] >= LEVEL_2_CHUTE_TARGET;
+  const chuteBReady = chuteThroughputs[1] >= LEVEL_2_CHUTE_TARGET;
+  const bothChutesReady = chuteAReady && chuteBReady;
+  const balanceReady = bothChutesReady &&
+    balancePercent <= LEVEL_2_BALANCE_TOLERANCE * 100;
+  const completedObjectives = Number(sequence.step === 3) +
+    Number(chuteAReady) +
+    Number(chuteBReady) +
+    Number(balanceReady);
   const hasActiveArray = leftArray.state === "active" || rightArray.state === "active";
   const arrayState = leftArray.state === "warning" || rightArray.state === "warning"
     ? "warning"
     : hasActiveArray ? "active" : "idle";
-  const tutorialStep = sequence.step === 3
-    ? "DUAL LOCK COMPLETE"
+  const tutorialStep = gameState.level2Complete
+    ? "LEVEL 02 COMPLETE"
+    : sequence.step === 3
+      ? "BALANCE OUTPUT CHUTES"
     : sequence.step === 2
       ? "HOLD BOTH LANES"
       : sequence.step === 1
@@ -668,8 +740,10 @@ function updateLevel2Hud() {
         : "SYNC LEFT LANE FIRST";
   const instructions = gameState.statusUntil > gameState.elapsedTime
     ? gameState.statusMessage
-    : sequence.step === 3
-      ? "Dual lock secured. Both storage lanes are synchronized."
+    : gameState.level2Complete
+      ? `Level 02 cleared with ${gameState.level2Performance.grade} flow. Level 03 is unlocked.`
+      : sequence.step === 3
+        ? `Dual lock secured. Route at least ${LEVEL_2_CHUTE_TARGET} units/min through each chute and keep the difference within 5%.`
       : sequence.step === 2
         ? "Keep both arrays active together until the 2-second dual lock completes."
         : sequence.step === 1
@@ -681,33 +755,41 @@ function updateLevel2Hud() {
   setHudStatus(hudElements.arrayState, `LEFT ${leftArray.label}`, arrayState);
   setHudText(hudElements.arrayDetail, `RIGHT ${rightArray.label} · INDEPENDENT TARGETS`);
   setHudText(hudElements.levelHeading, "LEVEL 02 · SPLIT-LANE STORAGE");
-  hudElements.progress.setAttribute("aria-label", "Level 02 dual-target coordination");
-  if (hudElements.progress.max !== 3) {
-    hudElements.progress.max = 3;
+  hudElements.progress.setAttribute("aria-label", "Level 02 completion objectives");
+  if (hudElements.progress.max !== 4) {
+    hudElements.progress.max = 4;
   }
-  if (hudElements.progress.value !== sequence.step) {
-    hudElements.progress.value = sequence.step;
+  if (hudElements.progress.value !== completedObjectives) {
+    hudElements.progress.value = completedObjectives;
   }
-  setHudText(hudElements.progressLabel, `${sequence.step} / 3`);
+  setHudText(hudElements.progressLabel, `${completedObjectives} / 4`);
   setHudStatus(
     hudElements.tutorialStep,
     tutorialStep,
-    sequence.step === 3 ? "active" : sequence.step === 2 ? "warning" : "idle"
+    gameState.level2Complete
+      ? "active"
+      : sequence.step === 3 ? "warning" : sequence.step === 2 ? "active" : "idle"
   );
-  setHudText(hudElements.alignmentProgress, `LEFT LANE ${Number(sequence.step >= 1)} / 1`);
-  setHudText(hudElements.freezeProgress, `RIGHT LANE ${Number(sequence.step >= 2)} / 1`);
+  setHudText(hudElements.alignmentProgress, `DUAL LOCK ${Number(sequence.step === 3)} / 1`);
+  setHudText(
+    hudElements.freezeProgress,
+    `CHUTE A ${Math.floor(chuteThroughputs[0])} / ${LEVEL_2_CHUTE_TARGET}`
+  );
   setHudText(
     hudElements.crossingProgress,
-    sequence.step === 3
-      ? "DUAL LOCK 2.0 / 2S"
-      : sequence.step === 2
-        ? `DUAL LOCK ${elapsedDualLock.toFixed(1)} / 2S`
-        : "DUAL LOCK 0.0 / 2S"
+    `CHUTE B ${Math.floor(chuteThroughputs[1])} / ${LEVEL_2_CHUTE_TARGET}`
+  );
+  setHudText(
+    hudElements.distributionStatus,
+    bothChutesReady
+      ? `BALANCE Δ ${balancePercent.toFixed(1)}% · LIMIT ≤5.0% · ${balanceReady ? "PASSED" : "REQUIRED"}`
+      : `BALANCE PENDING · ${LEVEL_2_CHUTE_TARGET} / MIN EACH · LIMIT ≤5.0%`
   );
   setHudStatus(hudElements.fractureState, "INACTIVE", "idle");
   setHudText(hudElements.fractureDetail, "SPLIT-LANE SYSTEMS ACTIVE");
   setHudText(hudElements.instructions, instructions);
-  hudElements.completion.hidden = true;
+  hudElements.completion.hidden = !gameState.level2Complete;
+  hudElements.enterLevel2.hidden = gameState.level2Complete;
 }
 
 function getShutterState(arrayIndex) {
@@ -1161,6 +1243,7 @@ function update(deltaTime) {
   updateGears(deltaTime);
   gameState.elapsedTime += deltaTime;
   updateLevel2Sequence();
+  updateLevel2Completion();
   updateHud();
 }
 
@@ -2055,6 +2138,9 @@ function enterLevel2() {
   }
 
   gameState.currentLevel = 2;
+  gameState.level2Complete = false;
+  gameState.level3Unlocked = false;
+  gameState.level2Performance = null;
   gameState.elapsedTime = 0;
   gameState.lastFrameTime = 0;
   gameState.supplyEvents = [];

@@ -346,6 +346,8 @@ body {
 
 .completion-banner > div {
   display: grid;
+  flex: 1 1 220px;
+  min-width: 0;
   gap: 3px;
 }
 
@@ -358,6 +360,7 @@ body {
 .completion-banner span {
   color: #b6d6d7;
   font-size: 0.66rem;
+  overflow-wrap: anywhere;
 }
 
 .completion-banner .completion-unlock {

@@ -1,5 +1,20 @@
 const canvas = document.querySelector("#game-canvas");
 const context = canvas.getContext("2d");
+const hudElements = {
+  playerState: document.querySelector("#hud-player-state"),
+  playerDetail: document.querySelector("#hud-player-detail"),
+  gearLeft: document.querySelector("#hud-gear-left"),
+  gearRight: document.querySelector("#hud-gear-right"),
+  shutterLeft: document.querySelector("#hud-shutter-left"),
+  shutterRight: document.querySelector("#hud-shutter-right"),
+  throughput: document.querySelector("#hud-throughput"),
+  frostValue: document.querySelector("#hud-frost-value"),
+  progress: document.querySelector("#hud-level-progress"),
+  progressLabel: document.querySelector("#hud-progress-label"),
+  gapsProgress: document.querySelector("#hud-gaps-progress"),
+  arraysProgress: document.querySelector("#hud-arrays-progress"),
+  chamberProgress: document.querySelector("#hud-chamber-progress")
+};
 
 const gameState = {
   width: 0,
@@ -15,12 +30,6 @@ const gameState = {
   chamberOpen: false,
   discs: [],
   gears: [],
-  fractures: [
-    { platformIndex: 0, position: 0.58, widthRatio: 0.14, state: "stable", warningUntil: 0, brokenUntil: 0, repairUntil: 0 },
-    { platformIndex: 1, position: 0.42, widthRatio: 0.14, state: "stable", warningUntil: 0, brokenUntil: 0, repairUntil: 0 },
-    { platformIndex: 2, position: 0.32, widthRatio: 0.14, state: "stable", warningUntil: 0, brokenUntil: 0, repairUntil: 0 },
-    { platformIndex: 2, position: 0.7, widthRatio: 0.14, state: "stable", warningUntil: 0, brokenUntil: 0, repairUntil: 0 }
-  ],
   boardingGaps: [
     { arrayIndex: 0, safeUntil: 0, feedback: "", feedbackUntil: 0 },
     { arrayIndex: 1, safeUntil: 0, feedback: "", feedbackUntil: 0 }
@@ -30,7 +39,13 @@ const gameState = {
     { side: "right", activeUntil: 0, aligned: false }
   ],
   frostValue: 9842,
+  supplyEvents: [],
   freezeCount: 0,
+  progress: {
+    boarding: [false, false],
+    stroboscopes: [false, false],
+    chamber: false
+  },
   freezeEffect: {
     startedAt: 0,
     activeUntil: 0,
@@ -58,6 +73,42 @@ function getPlatforms() {
     { x: gameState.width * 0.57, y: gameState.height * 0.51, width: gameState.width * 0.31 },
     { x: gameState.width * 0.27, y: gameState.height * 0.72, width: gameState.width * 0.46 }
   ];
+}
+
+function getFrostFractures() {
+  const platforms = getPlatforms();
+  const definitions = [
+    { platformIndex: 0, position: 0.68, offset: 0 },
+    { platformIndex: 1, position: 0.34, offset: 2 },
+    { platformIndex: 2, position: 0.34, offset: 4 },
+    { platformIndex: 2, position: 0.68, offset: 6 }
+  ];
+
+  return definitions.map((definition) => {
+    const platform = platforms[definition.platformIndex];
+    const width = Math.min(
+      platform.width * 0.38,
+      Math.max(34, gameState.width * 0.07)
+    );
+    const centerX = platform.x + platform.width * definition.position;
+    const phase = (gameState.elapsedTime + definition.offset) % 8;
+    const state = phase >= 6.1 && phase < 7.5
+      ? "danger"
+      : phase >= 4.5
+        ? "warning"
+        : "stable";
+
+    return {
+      ...definition,
+      centerX,
+      x: centerX - width / 2,
+      width,
+      y: platform.y,
+      height: [15, 15, 18][definition.platformIndex],
+      state,
+      warningPulse: (Math.sin(gameState.elapsedTime * 16 + definition.offset) + 1) / 2
+    };
+  });
 }
 
 function getFloorY() {
@@ -88,47 +139,14 @@ function isBoardingWindowOpen(index) {
   return phase >= 1.05 && phase < 1.9;
 }
 
-function getFractureBounds(fracture) {
-  const platform = getPlatforms()[fracture.platformIndex];
-  const platformWidth = platform.width;
-  const width = Math.min(platformWidth * 0.35, Math.max(28, platformWidth * fracture.widthRatio));
-  const centerX = platform.x + platformWidth * fracture.position;
-  return {
-    left: Math.max(platform.x, centerX - width / 2),
-    right: Math.min(platform.x + platformWidth, centerX + width / 2),
-    y: platform.y,
-    width,
-    platformIndex: fracture.platformIndex
-  };
-}
-
-function getPlayerSurfaces() {
+function getPlayerSurfaces(fractures) {
   const floorY = getFloorY();
   const gaps = getBoardingGaps();
-  const platforms = getPlatforms();
-  const surfaces = [];
+  const surfaces = getPlatforms().map((platform, platformIndex) => ({
+    ...platform,
+    platformIndex
+  }));
   let floorStart = 0;
-
-  for (let platformIndex = 0; platformIndex < platforms.length; platformIndex += 1) {
-    const platform = platforms[platformIndex];
-    const holes = gameState.fractures
-      .filter((fracture) =>
-        fracture.platformIndex === platformIndex &&
-        (fracture.state === "broken" || fracture.state === "repairing")
-      )
-      .map(getFractureBounds)
-      .sort((first, second) => first.left - second.left);
-    let platformStart = platform.x;
-    for (const hole of holes) {
-      if (hole.left > platformStart) {
-        surfaces.push({ x: platformStart, y: platform.y, width: hole.left - platformStart });
-      }
-      platformStart = Math.max(platformStart, hole.right);
-    }
-    if (platformStart < platform.x + platform.width) {
-      surfaces.push({ x: platformStart, y: platform.y, width: platform.x + platform.width - platformStart });
-    }
-  }
 
   for (const gap of gaps) {
     if (gap.left > floorStart) {
@@ -247,6 +265,7 @@ function attemptBoardingFreeze() {
   gapState.safeUntil = gameState.elapsedTime + 5.5;
   gapState.feedback = "success";
   gapState.feedbackUntil = gameState.elapsedTime + 1.5;
+  gameState.progress.boarding[nearestGap.index] = true;
   for (const gear of gameState.gears) {
     if (gear.arrayIndex === nearestGap.arrayIndex) {
       gear.state = "frozen";
@@ -260,7 +279,7 @@ function attemptBoardingFreeze() {
     x: nearestGap.centerX,
     y: nearestGap.floorY - 70
   };
-  gameState.frostValue += 50;
+  recordSupply(50);
   showStatus("PERFECT TIMING - BOARDING GAP OPEN");
 }
 
@@ -275,36 +294,6 @@ function updateBoardingGapTimers() {
       } else {
         gameState.boardingGaps[gap.index].safeUntil = 0;
       }
-    }
-  }
-}
-
-function updateFractures() {
-  const player = gameState.player;
-
-  for (const fracture of gameState.fractures) {
-    if (fracture.state === "warning" && gameState.elapsedTime >= fracture.warningUntil) {
-      fracture.state = "broken";
-      fracture.brokenUntil = gameState.elapsedTime + 3;
-      showStatus("FROST FRACTURE - PLATFORM CRACKED");
-    } else if (fracture.state === "broken" && gameState.elapsedTime >= fracture.brokenUntil) {
-      fracture.state = "repairing";
-      fracture.repairUntil = gameState.elapsedTime + 0.9;
-    } else if (fracture.state === "repairing" && gameState.elapsedTime >= fracture.repairUntil) {
-      fracture.state = "stable";
-    }
-
-    if (fracture.state !== "stable" || !player.grounded) {
-      continue;
-    }
-
-    const bounds = getFractureBounds(fracture);
-    const overlaps = player.x + player.width > bounds.left && player.x < bounds.right;
-    const standingOnPlatform = Math.abs(player.y + player.height - bounds.y) < 2;
-    if (overlaps && standingOnPlatform) {
-      fracture.state = "warning";
-      fracture.warningUntil = gameState.elapsedTime + 1.25;
-      showStatus("FROST FRACTURE WARNING - MOVE!");
     }
   }
 }
@@ -332,6 +321,104 @@ function updateGears(deltaTime) {
 function showStatus(message) {
   gameState.statusMessage = message;
   gameState.statusUntil = gameState.elapsedTime + 2;
+}
+
+function setHudText(element, value) {
+  if (element.textContent !== value) {
+    element.textContent = value;
+  }
+}
+
+function setHudStatus(element, label, state) {
+  setHudText(element, label);
+  if (element.dataset.state !== state) {
+    element.dataset.state = state;
+  }
+}
+
+function recordSupply(amount) {
+  gameState.frostValue += amount;
+  gameState.supplyEvents.push({ time: gameState.elapsedTime, amount });
+  gameState.supplyEvents = gameState.supplyEvents.filter(
+    (event) => event.time >= gameState.elapsedTime - 60
+  );
+}
+
+function getSupplyThroughput() {
+  const cutoff = gameState.elapsedTime - 60;
+  return gameState.supplyEvents.reduce(
+    (total, event) => total + (event.time >= cutoff ? event.amount : 0),
+    0
+  );
+}
+
+function getGearBankState(arrayIndex) {
+  const gears = gameState.gears.filter((gear) => gear.arrayIndex === arrayIndex);
+  if (gears.some((gear) => gear.state === "frozen")) {
+    return "frozen";
+  }
+  if (gears.some((gear) => gear.state === "synchronized")) {
+    return "synchronized";
+  }
+  return "spinning";
+}
+
+function getShutterState(arrayIndex) {
+  const disc = gameState.discs.find(
+    (item) => item.targetIndex === arrayIndex && (item.state === "flying" || item.state === "aligning")
+  );
+  if (disc) {
+    return disc.state === "aligning"
+      ? { label: "ALIGNING", state: "warning" }
+      : { label: "IN FLIGHT", state: "warning" };
+  }
+
+  if (gameState.stroboscopes[arrayIndex].activeUntil > gameState.elapsedTime) {
+    return { label: "ACTIVE", state: "active" };
+  }
+  return { label: "READY", state: "idle" };
+}
+
+function updateHud() {
+  const player = gameState.player;
+  const playerState = !player.grounded
+    ? { label: "AIRBORNE", state: "warning" }
+    : Math.abs(player.velocityX) > 8
+      ? { label: "MOVING", state: "active" }
+      : { label: "ON PLATFORM", state: "ready" };
+  const position = gameState.width > player.width
+    ? Math.round(player.x / (gameState.width - player.width) * 100)
+    : 0;
+  const facing = player.facing < 0 ? "LEFT" : "RIGHT";
+
+  setHudStatus(hudElements.playerState, playerState.label, playerState.state);
+  setHudText(hudElements.playerDetail, `POSITION ${position}% · FACING ${facing}`);
+  setHudStatus(hudElements.gearLeft, getGearBankState(0).toUpperCase(), getGearBankState(0));
+  setHudStatus(hudElements.gearRight, getGearBankState(1).toUpperCase(), getGearBankState(1));
+
+  const leftShutter = getShutterState(0);
+  const rightShutter = getShutterState(1);
+  setHudStatus(hudElements.shutterLeft, leftShutter.label, leftShutter.state);
+  setHudStatus(hudElements.shutterRight, rightShutter.label, rightShutter.state);
+
+  setHudText(hudElements.throughput, getSupplyThroughput().toLocaleString("en-US"));
+  setHudText(hudElements.frostValue, gameState.frostValue.toLocaleString("en-US"));
+
+  const boardingComplete = gameState.progress.boarding.filter(Boolean).length;
+  const arraysComplete = gameState.progress.stroboscopes.filter(Boolean).length;
+  const completed = boardingComplete + arraysComplete + Number(gameState.progress.chamber);
+  const total = gameState.progress.boarding.length +
+    gameState.progress.stroboscopes.length + 1;
+  if (hudElements.progress.value !== completed) {
+    hudElements.progress.value = completed;
+  }
+  setHudText(hudElements.progressLabel, `${completed} / ${total}`);
+  setHudText(hudElements.gapsProgress, `BOARDING GAPS ${boardingComplete} / 2`);
+  setHudText(hudElements.arraysProgress, `SHUTTER ARRAYS ${arraysComplete} / 2`);
+  setHudText(
+    hudElements.chamberProgress,
+    gameState.progress.chamber ? "CHAMBER OPENED" : "CHAMBER LOCKED"
+  );
 }
 
 function launchNearestDisc() {
@@ -410,7 +497,8 @@ function updateDiscs(deltaTime) {
         array.activeUntil = gameState.elapsedTime + 8;
         activateGearBank(disc.targetIndex);
         disc.state = "returning";
-        gameState.frostValue += 158;
+        gameState.progress.stroboscopes[disc.targetIndex] = true;
+        recordSupply(158);
         gameState.freezeCount += 1;
         gameState.freezeEffect = {
           startedAt: gameState.elapsedTime,
@@ -536,6 +624,9 @@ function update(deltaTime) {
     const playerY = player.y + player.height / 2;
     if (Math.hypot(playerX - doorX, playerY - doorY) < Math.min(gameState.width * 0.2, 72) + 32) {
       gameState.chamberOpen = !gameState.chamberOpen;
+      if (gameState.chamberOpen) {
+        gameState.progress.chamber = true;
+      }
     }
   }
   gameState.interactQueued = false;
@@ -601,18 +692,30 @@ function update(deltaTime) {
   }
 
   const previousBottom = player.y + player.height;
+  const fractures = getFrostFractures();
   player.velocityY = Math.min(player.velocityY + 1550 * deltaTime, 900);
   player.y += player.velocityY * deltaTime;
   player.grounded = false;
 
   if (player.velocityY >= 0) {
-    const surfaces = getPlayerSurfaces();
+    const surfaces = getPlayerSurfaces(fractures);
     for (const surface of surfaces) {
       const overlaps = player.x + player.width > surface.x &&
         player.x < surface.x + surface.width;
       const crossedSurface = previousBottom <= surface.y + 1 &&
         player.y + player.height >= surface.y;
       if (overlaps && crossedSurface) {
+        const fracture = fractures.find((candidate) =>
+          candidate.platformIndex === surface.platformIndex &&
+          Math.abs(player.x + player.width / 2 - candidate.centerX) < candidate.width / 2
+        );
+        if (fracture && fracture.state === "danger") {
+          if (gameState.statusUntil <= gameState.elapsedTime) {
+            showStatus("FROST FRACTURE - UNSAFE PLATFORM");
+          }
+          continue;
+        }
+
         player.y = surface.y - player.height;
         player.velocityY = 0;
         player.grounded = true;
@@ -626,8 +729,6 @@ function update(deltaTime) {
     player.velocityY = 0;
   }
 
-  updateFractures();
-
   if (player.grounded && Math.abs(player.velocityX) > 8) {
     player.walkTime += deltaTime * 11;
   } else if (player.grounded) {
@@ -637,6 +738,7 @@ function update(deltaTime) {
   updateDiscs(deltaTime);
   updateGears(deltaTime);
   gameState.elapsedTime += deltaTime;
+  updateHud();
 }
 
 function roundedRect(x, y, width, height, radius) {
@@ -685,65 +787,48 @@ function drawPlatform(x, y, width, height) {
   context.fillRect(x + 12, y + height, Math.max(0, width - 24), 7);
 }
 
-function drawFracture(fracture) {
-  const bounds = getFractureBounds(fracture);
-  const height = fracture.platformIndex === 2 ? 18 : 15;
-  const centerX = (bounds.left + bounds.right) / 2;
-  const centerY = bounds.y + height / 2;
+function drawFrostFracture(fracture) {
   const isWarning = fracture.state === "warning";
-  const isBroken = fracture.state === "broken";
-  const isRepairing = fracture.state === "repairing";
-  const pulse = 0.45 + (Math.sin(gameState.elapsedTime * 16) + 1) * 0.275;
+  const isDanger = fracture.state === "danger";
+  const warningAlpha = 0.3 + fracture.warningPulse * 0.7;
+  const color = isDanger ? "#ff6382" : isWarning ? "#ffd16a" : "#91e8f4";
 
   context.save();
-  if (isBroken) {
-    context.fillStyle = "#06131f";
-    context.fillRect(bounds.left, bounds.y - 2, bounds.width, height + 12);
-    context.strokeStyle = "#ffad6e";
-    context.lineWidth = 2;
-    context.beginPath();
-    context.moveTo(bounds.left, bounds.y - 2);
-    context.lineTo(bounds.left + bounds.width * 0.24, bounds.y + height * 0.42);
-    context.lineTo(centerX - 2, bounds.y + height + 8);
-    context.moveTo(bounds.right, bounds.y - 2);
-    context.lineTo(bounds.left + bounds.width * 0.72, bounds.y + height * 0.55);
-    context.lineTo(centerX + 3, bounds.y + height + 8);
-    context.stroke();
-  } else {
-    if (isRepairing) {
-      const progress = 1 - (fracture.repairUntil - gameState.elapsedTime) / 0.9;
-      context.fillStyle = `rgba(70, 231, 244, ${Math.max(0, progress) * 0.62})`;
-      context.fillRect(bounds.left, bounds.y, bounds.width, height);
-    }
-
-    context.beginPath();
-    context.moveTo(bounds.left, centerY + 2);
-    context.lineTo(bounds.left + bounds.width * 0.2, centerY - 3);
-    context.lineTo(bounds.left + bounds.width * 0.38, centerY + 3);
-    context.lineTo(centerX, centerY - 4);
-    context.lineTo(bounds.left + bounds.width * 0.66, centerY + 3);
-    context.lineTo(bounds.left + bounds.width * 0.82, centerY - 2);
-    context.lineTo(bounds.right, centerY + 1);
-    context.strokeStyle = isWarning
-      ? `rgba(255, 139, 91, ${pulse})`
-      : isRepairing ? "#8ffaff" : "rgba(201, 248, 255, 0.62)";
-    context.lineWidth = isWarning ? 2 : 1;
-    context.shadowColor = isWarning ? "#ff805b" : "#7ff6ff";
-    context.shadowBlur = isWarning ? 14 * pulse : isRepairing ? 8 : 2;
-    context.stroke();
+  if (isDanger) {
+    context.fillStyle = "rgba(3, 10, 17, 0.96)";
+    context.fillRect(fracture.x - 2, fracture.y - 2, fracture.width + 4, fracture.height + 4);
   }
 
-  if (isWarning || isBroken || isRepairing) {
-    context.fillStyle = isBroken
-      ? "#ffab73"
-      : isWarning ? `rgba(255, 195, 129, ${pulse})` : "#aaffff";
-    context.font = "600 6px system-ui, sans-serif";
+  context.beginPath();
+  context.moveTo(fracture.x, fracture.y + fracture.height * 0.1);
+  context.lineTo(fracture.x + fracture.width * 0.23, fracture.y + fracture.height * 0.54);
+  context.lineTo(fracture.x + fracture.width * 0.39, fracture.y + fracture.height * 0.26);
+  context.lineTo(fracture.centerX, fracture.y + fracture.height * 0.91);
+  context.lineTo(fracture.x + fracture.width * 0.67, fracture.y + fracture.height * 0.48);
+  context.lineTo(fracture.x + fracture.width * 0.83, fracture.y + fracture.height * 0.73);
+  context.lineTo(fracture.x + fracture.width, fracture.y + fracture.height * 0.16);
+  context.strokeStyle = isWarning ? `rgba(255, 209, 106, ${warningAlpha})` : color;
+  context.lineWidth = isDanger ? 2 : isWarning ? 1.8 : 1;
+  context.shadowColor = color;
+  context.shadowBlur = isDanger ? 10 : isWarning ? 6 * warningAlpha : 2;
+  context.stroke();
+
+  context.beginPath();
+  context.moveTo(fracture.centerX, fracture.y + fracture.height * 0.46);
+  context.lineTo(fracture.x + fracture.width * 0.55, fracture.y + fracture.height * 0.12);
+  context.moveTo(fracture.x + fracture.width * 0.23, fracture.y + fracture.height * 0.54);
+  context.lineTo(fracture.x + fracture.width * 0.12, fracture.y + fracture.height * 0.94);
+  context.stroke();
+  context.shadowBlur = 0;
+
+  if (isWarning || isDanger) {
+    context.fillStyle = isWarning
+      ? `rgba(255, 209, 106, ${warningAlpha})`
+      : "#ff8297";
+    context.font = "700 7px system-ui, sans-serif";
     context.textAlign = "center";
-    context.fillText(
-      isBroken ? "UNSAFE" : isWarning ? "WARNING" : "REFORMING",
-      centerX,
-      bounds.y - 5
-    );
+    context.fillText(isDanger ? "UNSAFE" : "WARN", fracture.centerX, fracture.y - 5);
+    context.textAlign = "left";
   }
   context.restore();
 }
@@ -1437,8 +1522,8 @@ function render() {
   drawPlatform(platforms[0].x, platforms[0].y, platforms[0].width, 15);
   drawPlatform(platforms[1].x, platforms[1].y, platforms[1].width, 15);
   drawPlatform(platforms[2].x, platforms[2].y, platforms[2].width, 18);
-  for (const fracture of gameState.fractures) {
-    drawFracture(fracture);
+  for (const fracture of getFrostFractures()) {
+    drawFrostFracture(fracture);
   }
 
   const floorY = height * 0.82;
@@ -1569,4 +1654,5 @@ gameState.gears = createGears();
 gameState.player.x = gameState.width * 0.16;
 gameState.player.y = getFloorY() - gameState.player.height;
 gameState.player.grounded = true;
+updateHud();
 window.requestAnimationFrame(gameLoop);

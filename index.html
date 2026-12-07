@@ -11,10 +11,64 @@
 <body>
   <main class="game-shell">
     <header class="game-header">
-      <h1>Cryogenic Storage Vault</h1>
-      <p>A / D MOVE <span aria-hidden="true">·</span> SPACE JUMP <span aria-hidden="true">·</span> G BOARD <span aria-hidden="true">·</span> F LAUNCH <span aria-hidden="true">·</span> E USE</p>
+      <div>
+        <h1>Cryogenic Storage Vault</h1>
+        <p>BAY 07 <span aria-hidden="true">·</span> SYSTEMS ONLINE</p>
+      </div>
+      <span class="header-phase">LEVEL 01 <span aria-hidden="true">/</span> VAULT ROUTING</span>
     </header>
-    <canvas id="game-canvas" aria-label="Game area">
+
+    <section class="game-hud" aria-label="Game status and controls">
+      <div class="hud-metrics">
+        <article class="hud-card">
+          <span class="hud-label">PLAYER</span>
+          <strong id="hud-player-state" class="hud-status" data-state="ready">ON PLATFORM</strong>
+          <small id="hud-player-detail">POSITION 16% <span aria-hidden="true">·</span> FACING RIGHT</small>
+        </article>
+
+        <article class="hud-card">
+          <span class="hud-label">GEAR BANKS</span>
+          <div class="hud-pair"><span>LEFT</span><strong id="hud-gear-left" class="hud-status" data-state="ready">SPINNING</strong></div>
+          <div class="hud-pair"><span>RIGHT</span><strong id="hud-gear-right" class="hud-status" data-state="ready">SPINNING</strong></div>
+        </article>
+
+        <article class="hud-card">
+          <span class="hud-label">SHUTTER ARRAYS</span>
+          <div class="hud-pair"><span>LEFT</span><strong id="hud-shutter-left" class="hud-status" data-state="ready">READY</strong></div>
+          <div class="hud-pair"><span>RIGHT</span><strong id="hud-shutter-right" class="hud-status" data-state="ready">READY</strong></div>
+        </article>
+
+        <article class="hud-card">
+          <span class="hud-label">SUPPLY THROUGHPUT</span>
+          <strong class="supply-value"><span id="hud-throughput">0</span><small> / MIN</small></strong>
+          <small>FROST STORED <span id="hud-frost-value">9,842</span></small>
+        </article>
+      </div>
+
+      <div class="hud-progress">
+        <div class="progress-heading">
+          <strong>LEVEL 01 <span aria-hidden="true">·</span> VAULT ROUTING</strong>
+          <span id="hud-progress-label">0 / 5</span>
+        </div>
+        <progress id="hud-level-progress" max="5" value="0" aria-label="Level objectives completed">0 of 5</progress>
+        <div class="progress-objectives">
+          <span id="hud-gaps-progress">BOARDING GAPS 0 / 2</span>
+          <span id="hud-arrays-progress">SHUTTER ARRAYS 0 / 2</span>
+          <span id="hud-chamber-progress">CHAMBER LOCKED</span>
+        </div>
+      </div>
+
+      <div class="controls-panel" aria-label="Keyboard controls">
+        <strong class="hud-label">CONTROLS</strong>
+        <span class="control-item"><kbd>A</kbd><kbd>D</kbd><span>Move</span></span>
+        <span class="control-item"><kbd>SPACE</kbd><span>Jump</span></span>
+        <span class="control-item"><kbd>F</kbd><span>Launch disc <em>face an array</em></span></span>
+        <span class="control-item"><kbd>G</kbd><span>Freeze gear <em>during SAFE window</em></span></span>
+        <span class="control-item"><kbd>E</kbd><span>Toggle chamber <em>near door</em></span></span>
+      </div>
+    </section>
+
+    <canvas id="game-canvas" aria-label="Cryogenic vault game area">
       Your browser does not support the HTML canvas.
     </canvas>
   </main>

@@ -5,7 +5,6 @@
 html,
 body {
   width: 100%;
-  min-width: 320px;
   min-height: 100%;
   margin: 0;
 }
@@ -33,6 +32,11 @@ body {
   padding: 0 2px 18px;
 }
 
+.game-header > div {
+  display: grid;
+  gap: 4px;
+}
+
 .game-header h1 {
   margin: 0;
   color: #d9f7ff;
@@ -48,6 +52,215 @@ body {
   font-size: 0.68rem;
   font-weight: 600;
   letter-spacing: 0.12em;
+}
+
+.header-phase {
+  color: #8eb6c4;
+  font-size: 0.65rem;
+  font-weight: 650;
+  letter-spacing: 0.12em;
+}
+
+.game-hud {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.hud-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.hud-card,
+.hud-progress,
+.controls-panel {
+  border: 1px solid #1d4152;
+  border-radius: 8px;
+  background: linear-gradient(135deg, rgba(13, 35, 49, 0.96), rgba(7, 24, 36, 0.96));
+  box-shadow: inset 0 1px rgba(145, 231, 245, 0.04);
+}
+
+.hud-card {
+  display: flex;
+  min-width: 0;
+  min-height: 76px;
+  flex-direction: column;
+  justify-content: center;
+  gap: 5px;
+  padding: 10px 12px;
+}
+
+.hud-label {
+  color: #77cde0;
+  font-size: 0.61rem;
+  font-weight: 700;
+  letter-spacing: 0.13em;
+}
+
+.hud-status {
+  color: #e2faff;
+  font-size: 0.79rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.hud-status[data-state="active"],
+.hud-status[data-state="synchronized"] {
+  color: #70f4e3;
+}
+
+.hud-status[data-state="frozen"] {
+  color: #c8ffff;
+  text-shadow: 0 0 10px rgba(123, 250, 255, 0.65);
+}
+
+.hud-status[data-state="warning"] {
+  color: #ffd278;
+}
+
+.hud-status[data-state="idle"] {
+  color: #829eac;
+}
+
+.hud-card small {
+  color: #8ba9b5;
+  font-size: 0.61rem;
+  letter-spacing: 0.04em;
+}
+
+.hud-pair {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: #819eaa;
+  font-size: 0.62rem;
+  letter-spacing: 0.08em;
+}
+
+.hud-pair .hud-status {
+  font-size: 0.64rem;
+  text-align: right;
+}
+
+.supply-value {
+  color: #e9fcff;
+  font-size: 1.15rem;
+  line-height: 1;
+}
+
+.supply-value small {
+  color: #75cfe1;
+  font-size: 0.61rem;
+}
+
+.hud-progress {
+  display: grid;
+  gap: 7px;
+  padding: 10px 12px;
+}
+
+.progress-heading,
+.progress-objectives {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.progress-heading {
+  color: #c8eaf1;
+  font-size: 0.66rem;
+  letter-spacing: 0.09em;
+}
+
+#hud-progress-label {
+  color: #83e9f4;
+  font-weight: 700;
+}
+
+#hud-level-progress {
+  display: block;
+  width: 100%;
+  height: 7px;
+  overflow: hidden;
+  appearance: none;
+  border: 0;
+  border-radius: 5px;
+  background: #193644;
+}
+
+#hud-level-progress::-webkit-progress-bar {
+  border-radius: 5px;
+  background: #193644;
+}
+
+#hud-level-progress::-webkit-progress-value {
+  border-radius: 5px;
+  background: linear-gradient(90deg, #39b9d1, #7dffe7);
+  box-shadow: 0 0 10px rgba(72, 235, 239, 0.45);
+}
+
+#hud-level-progress::-moz-progress-bar {
+  border-radius: 5px;
+  background: linear-gradient(90deg, #39b9d1, #7dffe7);
+}
+
+.progress-objectives {
+  flex-wrap: wrap;
+  color: #87a7b3;
+  font-size: 0.59rem;
+  font-weight: 600;
+  letter-spacing: 0.07em;
+}
+
+.controls-panel {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 8px 12px;
+  padding: 9px 12px;
+  color: #b7d0d9;
+  font-size: 0.67rem;
+}
+
+.controls-panel > .hud-label {
+  grid-column: 1 / -1;
+}
+
+.control-item {
+  display: flex;
+  min-width: 0;
+  align-items: flex-start;
+  gap: 5px;
+  line-height: 1.25;
+}
+
+.control-item > span {
+  display: grid;
+  gap: 2px;
+}
+
+.controls-panel em {
+  color: #7195a3;
+  font-size: 0.62rem;
+  font-style: normal;
+}
+
+kbd {
+  display: inline-block;
+  min-width: 21px;
+  padding: 2px 5px;
+  border: 1px solid #356172;
+  border-radius: 4px;
+  background: #102b3b;
+  color: #d7fbff;
+  font: inherit;
+  font-size: 0.62rem;
+  font-weight: 700;
+  text-align: center;
 }
 
 #game-canvas {
@@ -72,8 +285,37 @@ body {
     gap: 6px;
   }
 
+  .hud-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .hud-card {
+    min-height: 72px;
+    padding: 8px 9px;
+  }
+
+  .progress-objectives {
+    justify-content: flex-start;
+    column-gap: 12px;
+  }
+
+  .controls-panel {
+    gap: 8px 10px;
+  }
+
   .game-header p {
     font-size: 0.58rem;
     letter-spacing: 0.06em;
+  }
+}
+
+@media (min-width: 900px) {
+  .controls-panel {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    align-items: center;
+  }
+
+  .controls-panel > .hud-label {
+    grid-column: auto;
   }
 }

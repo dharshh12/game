@@ -3,6 +3,10 @@ const context = canvas.getContext("2d");
 const REQUIRED_GEAR_COUNT = 2;
 const OUTPUT_CHUTE_COUNT = 2;
 const MAX_DISPLAYED_CHUTE_THROUGHPUT = 500;
+const SHUTTER_LAUNCH_SPEED = 420;
+const LEVEL_2_GEAR_SPEED_MULTIPLIER = 1.7;
+const LEVEL_2_SYNC_WINDOW_PHASE = 0.28;
+const LEVEL_2_LAUNCH_TIMING_BUFFER = 0.05;
 const hudElements = {
   playerState: document.querySelector("#hud-player-state"),
   playerDetail: document.querySelector("#hud-player-detail"),
@@ -207,17 +211,44 @@ function getStroboscopePositions() {
   return [{ x: gameState.width * 0.82, y: gameState.height * 0.5, radius: 17 }];
 }
 
-function getStrobePattern(arrayIndex) {
+function getStrobePattern(arrayIndex, time = gameState.elapsedTime) {
   const beatDuration = 0.48;
+  const cycleDuration = beatDuration * 4;
   const phaseOffset = (arrayIndex || 0) * beatDuration * 2;
-  const cycleTime = (gameState.elapsedTime + phaseOffset) % (beatDuration * 4);
+  const cycleTime = (time + phaseOffset) % cycleDuration;
   const slot = Math.floor(cycleTime / beatDuration);
   const phase = (cycleTime % beatDuration) / beatDuration;
+  const syncWindowPhase = gameState.currentLevel === 2
+    ? LEVEL_2_SYNC_WINDOW_PHASE
+    : 0.66;
+  const syncWindowDuration = beatDuration * syncWindowPhase;
+  const idleDisc = gameState.currentLevel === 2
+    ? gameState.discs.find((disc) => disc.homeIndex === arrayIndex && disc.state === "idle")
+    : null;
+  let launchWindow = false;
+
+  if (idleDisc) {
+    const target = getStroboscopePositions()[arrayIndex];
+    const distance = Math.max(
+      0,
+      Math.hypot(target.x - idleDisc.x, target.y - idleDisc.y) -
+        target.radius -
+        idleDisc.radius
+    );
+    const flightDuration = distance / SHUTTER_LAUNCH_SPEED;
+    const launchStart = (
+      beatDuration * 3 - flightDuration + cycleDuration
+    ) % cycleDuration;
+    const launchPhase = (cycleTime - launchStart + cycleDuration) % cycleDuration;
+    launchWindow = launchPhase < syncWindowDuration - LEVEL_2_LAUNCH_TIMING_BUFFER;
+  }
+
   return {
     slot,
     phase,
     flashOn: phase < 0.66 || (phase > 0.82 && phase < 0.94),
-    syncWindow: slot === 3 && phase < 0.66
+    syncWindow: slot === 3 && phase < syncWindowPhase,
+    launchWindow
   };
 }
 
@@ -242,7 +273,9 @@ function createGears() {
       gears.push({
         ...blueprint,
         arrayIndex,
-        speed: blueprint.speed * (arrayIndex === 0 ? 1 : 1.25),
+        speed: blueprint.speed *
+          (arrayIndex === 0 ? 1 : 1.25) *
+          (gameState.currentLevel === 2 ? LEVEL_2_GEAR_SPEED_MULTIPLIER : 1),
         angle: arrayIndex * Math.PI / 3 + blueprints.indexOf(blueprint) * Math.PI / 5,
         state: "spinning",
         frozenUntil: 0,
@@ -263,6 +296,48 @@ function activateGearBank(arrayIndex) {
       gear.synchronizedUntil = array.activeUntil;
     }
   }
+}
+
+function activateStroboscope(disc) {
+  const arrayIndex = disc.targetIndex;
+  const array = gameState.stroboscopes[arrayIndex];
+  const target = getStroboscopePositions()[arrayIndex];
+
+  array.aligned = false;
+  array.activeUntil = gameState.elapsedTime + 8;
+  activateGearBank(arrayIndex);
+  disc.state = "returning";
+
+  const requiredGearsFrozen = areRequiredGearsFrozen(arrayIndex);
+  if (gameState.currentLevel === 1) {
+    if (requiredGearsFrozen && gameState.progress.aligned) {
+      gameState.progress.frozen = true;
+      if (!gameState.levelComplete) {
+        gameState.levelComplete = true;
+        gameState.level2Unlocked = true;
+        gameState.fractureCycleStartedAt = gameState.elapsedTime + 10;
+        showStatus("LEVEL 01 COMPLETE - LEVEL 02 UNLOCKED");
+      } else {
+        showStatus("SYNC LOCKED - FREEZE WAVE");
+      }
+    } else {
+      showStatus("REQUIRED GEARS NOT FROZEN - RETRY SYNC");
+    }
+  } else if (requiredGearsFrozen) {
+    gameState.progress.level2Systems[arrayIndex] = true;
+    showStatus(`${arrayIndex === 0 ? "LEFT" : "RIGHT"} LANE SYNC HIT - GEAR BANK FROZEN`);
+  } else {
+    showStatus("LANE GEARS NOT FROZEN - RETRY SYNC");
+  }
+
+  recordSupply(158);
+  gameState.freezeCount += 1;
+  gameState.freezeEffect = {
+    startedAt: gameState.elapsedTime,
+    activeUntil: gameState.elapsedTime + 8,
+    x: target.x,
+    y: target.y
+  };
 }
 
 function attemptBoardingFreeze() {
@@ -488,6 +563,9 @@ function updateLevel2Hud() {
     ? "warning"
     : hasActiveArray ? "active" : "idle";
   const tutorialStep = activeSystems === 2 ? "BOTH LANES SYNCHRONIZED" : "SYNC BOTH LANES";
+  const instructions = gameState.statusUntil > gameState.elapsedTime
+    ? gameState.statusMessage
+    : "Press F on your lane's FIRE cue so the disc arrives during SYNC. Misses return the disc; sync both lanes.";
 
   setHudStatus(hudElements.gearState, `LEFT ${leftGear.toUpperCase()}`, leftGear);
   setHudText(hudElements.gearDetail, `RIGHT ${rightGear.toUpperCase()} · SEPARATE BANKS`);
@@ -512,10 +590,7 @@ function updateLevel2Hud() {
   setHudText(hudElements.crossingProgress, "EACH ARRAY FREEZES ITS OWN BANK");
   setHudStatus(hudElements.fractureState, "INACTIVE", "idle");
   setHudText(hudElements.fractureDetail, "SPLIT-LANE SYSTEMS ACTIVE");
-  setHudText(
-    hudElements.instructions,
-    "Each lane has its own array and gear bank. Align the left or right shutter, then wait for that array's sync pulse."
-  );
+  setHudText(hudElements.instructions, instructions);
   hudElements.completion.hidden = true;
 }
 
@@ -658,18 +733,20 @@ function launchNearestDisc() {
     showStatus("TURN TO FACE THE STROBOSCOPE ARRAY");
     return;
   }
+  if (gameState.currentLevel === 2 && !getStrobePattern(targetIndex).launchWindow) {
+    showStatus(`WAIT FOR ${gameState.stroboscopes[targetIndex].side.toUpperCase()} FIRE CUE`);
+    return;
+  }
   const deltaX = target.x - nearestDisc.x;
   const deltaY = target.y - nearestDisc.y;
   const distance = Math.hypot(deltaX, deltaY) || 1;
-  const launchSpeed = 420;
-
   nearestDisc.state = "flying";
   nearestDisc.originX = nearestDisc.x;
   nearestDisc.originY = nearestDisc.y;
   nearestDisc.targetIndex = targetIndex;
   nearestDisc.flightTime = 0;
-  nearestDisc.velocityX = deltaX / distance * launchSpeed;
-  nearestDisc.velocityY = deltaY / distance * launchSpeed;
+  nearestDisc.velocityX = deltaX / distance * SHUTTER_LAUNCH_SPEED;
+  nearestDisc.velocityY = deltaY / distance * SHUTTER_LAUNCH_SPEED;
   showStatus(`DISC LAUNCHED - ${gameState.stroboscopes[targetIndex].side.toUpperCase()} ARRAY`);
 }
 
@@ -688,59 +765,49 @@ function updateDiscs(deltaTime) {
 
       const target = getStroboscopePositions()[disc.targetIndex];
       if (Math.hypot(disc.x - target.x, disc.y - target.y) <= target.radius + disc.radius) {
-        gameState.stroboscopes[disc.targetIndex].aligned = true;
-        gameState.progress.aligned = true;
+        const array = gameState.stroboscopes[disc.targetIndex];
         disc.x = target.x;
         disc.y = target.y;
         disc.velocityX = 0;
         disc.velocityY = 0;
-        disc.state = "aligning";
-        showStatus("DISC ALIGNED - WAIT FOR SYNC");
+        if (gameState.currentLevel === 2) {
+          const arrivalPattern = getStrobePattern(
+            disc.targetIndex,
+            gameState.elapsedTime + deltaTime
+          );
+          if (arrivalPattern.syncWindow) {
+            activateStroboscope(disc);
+          } else {
+            array.aligned = false;
+            disc.state = "returning";
+            showStatus(`MISSED ${array.side.toUpperCase()} SYNC WINDOW - RETRY`);
+          }
+        } else {
+          array.aligned = true;
+          gameState.progress.aligned = true;
+          disc.state = "aligning";
+          showStatus("DISC ALIGNED - WAIT FOR SYNC");
+        }
       } else if (disc.flightTime > 2.5) {
         disc.state = "returning";
+        if (gameState.currentLevel === 2) {
+          showStatus("DISC MISSED ARRAY - RETRY THE LANE");
+        }
       }
     } else if (disc.state === "aligning") {
       const target = getStroboscopePositions()[disc.targetIndex];
       const array = gameState.stroboscopes[disc.targetIndex];
-      const pattern = getStrobePattern(disc.targetIndex);
+      const pattern = getStrobePattern(disc.targetIndex, gameState.elapsedTime + deltaTime);
       disc.x = target.x;
       disc.y = target.y;
       disc.angle += deltaTime * 5;
 
       if (pattern.syncWindow) {
+        activateStroboscope(disc);
+      } else if (gameState.currentLevel === 2) {
         array.aligned = false;
-        array.activeUntil = gameState.elapsedTime + 8;
-        activateGearBank(disc.targetIndex);
         disc.state = "returning";
-        const requiredGearsFrozen = areRequiredGearsFrozen(disc.targetIndex);
-        if (gameState.currentLevel === 1) {
-          if (requiredGearsFrozen && gameState.progress.aligned) {
-            gameState.progress.frozen = true;
-            if (!gameState.levelComplete) {
-              gameState.levelComplete = true;
-              gameState.level2Unlocked = true;
-              gameState.fractureCycleStartedAt = gameState.elapsedTime + 10;
-              showStatus("LEVEL 01 COMPLETE - LEVEL 02 UNLOCKED");
-            } else {
-              showStatus("SYNC LOCKED - FREEZE WAVE");
-            }
-          } else {
-            showStatus("REQUIRED GEARS NOT FROZEN - RETRY SYNC");
-          }
-        } else if (requiredGearsFrozen) {
-          gameState.progress.level2Systems[disc.targetIndex] = true;
-          showStatus(`${disc.targetIndex === 0 ? "LEFT" : "RIGHT"} LANE GEARS FROZEN`);
-        } else {
-          showStatus("LANE GEARS NOT FROZEN - RETRY SYNC");
-        }
-        recordSupply(158);
-        gameState.freezeCount += 1;
-        gameState.freezeEffect = {
-          startedAt: gameState.elapsedTime,
-          activeUntil: gameState.elapsedTime + 8,
-          x: target.x,
-          y: target.y
-        };
+        showStatus(`MISSED ${array.side.toUpperCase()} SYNC WINDOW - RETRY`);
       }
     } else if (disc.state === "returning") {
       const deltaX = disc.originX - disc.x;
@@ -1427,17 +1494,19 @@ function drawGear(gear) {
 function drawStroboscope(array, target, index) {
   const isActive = array.activeUntil > gameState.elapsedTime;
   const pattern = getStrobePattern(index);
+  const syncReady = gameState.currentLevel === 2 && pattern.syncWindow;
+  const fireCue = gameState.currentLevel === 2 && pattern.launchWindow;
   const pulse = isActive ? 0.7 + Math.sin(gameState.elapsedTime * 12) * 0.3 : 0.35;
 
   context.save();
   context.translate(target.x, target.y);
-  context.shadowColor = isActive ? "#7affff" : "#3887a1";
-  context.shadowBlur = isActive ? 18 * pulse : pattern.flashOn ? 7 : 2;
+  context.shadowColor = syncReady ? "#c7fff8" : fireCue ? "#ffd278" : isActive ? "#7affff" : "#3887a1";
+  context.shadowBlur = syncReady || fireCue ? 20 : isActive ? 18 * pulse : pattern.flashOn ? 7 : 2;
   roundedRect(-17, -25, 34, 50, 6);
   context.fillStyle = "#0a1c29";
   context.fill();
   context.shadowBlur = 0;
-  context.strokeStyle = isActive ? "#9affff" : "#47778a";
+  context.strokeStyle = syncReady ? "#c7fff8" : fireCue ? "#ffd278" : isActive ? "#9affff" : "#47778a";
   context.lineWidth = 1.5;
   context.stroke();
 
@@ -1451,20 +1520,32 @@ function drawStroboscope(array, target, index) {
     context.beginPath();
     context.arc(0, lightY, 3.2, 0, Math.PI * 2);
     context.fillStyle = illuminated
-      ? isActive ? `rgba(171, 255, 255, ${pulse})` : "#8cecff"
+      ? syncReady ? "#edfffa" : isActive ? `rgba(171, 255, 255, ${pulse})` : "#8cecff"
       : "#385568";
-    context.shadowColor = "#7affff";
-    context.shadowBlur = illuminated ? 8 : 0;
+    context.shadowColor = syncReady ? "#c7fff8" : fireCue ? "#ffd278" : "#7affff";
+    context.shadowBlur = illuminated ? syncReady ? 12 : 8 : 0;
     context.fill();
     context.shadowBlur = 0;
   }
-  context.fillStyle = array.aligned ? "#c4ffff" : isActive ? "#aaffff" : "#79aabc";
+  if (syncReady || fireCue) {
+    context.beginPath();
+    context.arc(0, 0, 23, 0, Math.PI * 2);
+    context.strokeStyle = syncReady ? "rgba(199, 255, 248, 0.9)" : "rgba(255, 210, 120, 0.9)";
+    context.lineWidth = 1.5;
+    context.stroke();
+  }
+  context.fillStyle = fireCue ? "#ffd278" : array.aligned ? "#c4ffff" : isActive ? "#aaffff" : "#79aabc";
   context.font = "600 6px system-ui, sans-serif";
   context.textAlign = "center";
   const targetLabel = gameState.currentLevel === 2
     ? index === 0 ? "LANE A" : "LANE B"
     : "ARRAY";
-  context.fillText(array.aligned ? "LOCK" : pattern.slot === 3 ? "SYNC" : targetLabel, 0, 34);
+  const stateLabel = array.aligned
+    ? "LOCK"
+    : fireCue
+      ? "FIRE"
+      : pattern.slot === 3 ? "SYNC" : targetLabel;
+  context.fillText(stateLabel, 0, 34);
   context.restore();
 }
 

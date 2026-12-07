@@ -11,6 +11,9 @@ const hudElements = {
   progressLabel: document.querySelector("#hud-progress-label"),
   alignmentProgress: document.querySelector("#hud-alignment-progress"),
   freezeProgress: document.querySelector("#hud-freeze-progress"),
+  crossingProgress: document.querySelector("#hud-crossing-progress"),
+  fractureState: document.querySelector("#hud-fracture-state"),
+  fractureDetail: document.querySelector("#hud-fracture-detail"),
   instructions: document.querySelector("#hud-tutorial-instructions")
 };
 
@@ -35,9 +38,11 @@ const gameState = {
   frostValue: 9842,
   supplyEvents: [],
   freezeCount: 0,
+  fractureCycleStartedAt: null,
   progress: {
     aligned: false,
-    frozen: false
+    frozen: false,
+    safeCrossing: false
   },
   freezeEffect: {
     startedAt: 0,
@@ -67,11 +72,43 @@ function getPlatforms() {
 }
 
 function getFrostFractures() {
-  return [];
+  const state = getFractureCycleState();
+  if (state !== "stable" && state !== "warning" && state !== "danger") {
+    return [];
+  }
+
+  const platform = getPlatforms()[0];
+  const width = Math.min(platform.width * 0.32, Math.max(34, gameState.width * 0.08));
+  const centerX = platform.x + platform.width * 0.5;
+  return [{
+    platformIndex: 0,
+    centerX,
+    x: centerX - width / 2,
+    width,
+    y: platform.y,
+    height: 15,
+    state,
+    warningPulse: (Math.sin(gameState.elapsedTime * 16) + 1) / 2
+  }];
 }
 
 function getFloorY() {
   return gameState.height * 0.82;
+}
+
+function getFractureCycleState() {
+  if (gameState.fractureCycleStartedAt === null) {
+    return "locked";
+  }
+  if (gameState.elapsedTime < gameState.fractureCycleStartedAt) {
+    return "arming";
+  }
+
+  const phase = (gameState.elapsedTime - gameState.fractureCycleStartedAt) % 12;
+  if (phase < 5 || phase >= 9) {
+    return "stable";
+  }
+  return phase < 7 ? "warning" : "danger";
 }
 
 function getBoardingGaps() {
@@ -359,18 +396,43 @@ function updateHud() {
         : "ONE ARRAY · TWO GEARS";
   setHudText(hudElements.arrayDetail, arrayDetail);
 
-  const completed = Number(gameState.progress.aligned) + Number(gameState.progress.frozen);
-  const total = 2;
-  const tutorialStep = gameState.progress.frozen
-    ? "TUTORIAL COMPLETE"
-    : gameState.progress.aligned
+  const fractureState = getFractureCycleState();
+  const fractureStatus = {
+    locked: { label: "LOCKED", state: "idle", detail: "COMPLETE SHUTTER TRAINING" },
+    arming: { label: "ARMING", state: "warning", detail: "SAFE FLOOR · INTRO SOON" },
+    stable: { label: "STABLE", state: "active", detail: "SAFE TO CROSS THE PLATFORM" },
+    warning: { label: "WARNING", state: "warning", detail: "MOVE OFF THE PLATFORM" },
+    danger: { label: "UNSAFE", state: "danger", detail: "STAY ON THE SAFE FLOOR" }
+  }[fractureState];
+  const completed = Number(gameState.progress.aligned) +
+    Number(gameState.progress.frozen) + Number(gameState.progress.safeCrossing);
+  const total = 3;
+  const tutorialStep = !gameState.progress.aligned
+    ? "ALIGN THE SHUTTER"
+    : !gameState.progress.frozen
       ? "WAIT FOR SYNC"
-      : "ALIGN THE SHUTTER";
-  const instructions = gameState.progress.frozen
-    ? "You aligned the disc and froze the gears. Launch it again to watch the sync cycle repeat."
-    : gameState.progress.aligned
+      : gameState.progress.safeCrossing
+        ? "FRACTURE DRILL COMPLETE"
+        : fractureState === "warning"
+          ? "MOVE OFF THE PLATFORM"
+          : fractureState === "danger"
+            ? "WAIT FOR STABLE"
+            : fractureState === "stable"
+              ? "CROSS DURING STABLE"
+              : "FRACTURE DRILL ARMING";
+  const instructions = !gameState.progress.aligned
+    ? "Walk into the shutter disc to move it. Face the array and press F to launch and align it."
+    : !gameState.progress.frozen
       ? "The disc is aligned. Watch the flashing array; the SYNC pulse freezes both gears."
-      : "Walk into the shutter disc to move it. Face the array and press F to launch and align it.";
+      : gameState.progress.safeCrossing
+        ? "You crossed safely during a stable phase. The fracture will keep cycling between safe, warning and unsafe."
+        : fractureState === "arming"
+          ? "Shutter training complete. A fracture drill starts soon; the open floor stays safe."
+          : fractureState === "warning"
+            ? "Warning: leave the raised platform now. Wait on the open floor for a stable phase."
+            : fractureState === "danger"
+              ? "The fracture is unsafe. Stay on the open floor until the crack glows stable again."
+              : "The crack is stable. Jump onto the raised platform and cross the glowing fracture.";
 
   if (hudElements.progress.value !== completed) {
     hudElements.progress.value = completed;
@@ -379,6 +441,9 @@ function updateHud() {
   setHudText(hudElements.tutorialStep, tutorialStep);
   setHudText(hudElements.alignmentProgress, `ALIGNMENT ${Number(gameState.progress.aligned)} / 1`);
   setHudText(hudElements.freezeProgress, `GEAR FREEZE ${Number(gameState.progress.frozen)} / 1`);
+  setHudText(hudElements.crossingProgress, `SAFE CROSSING ${Number(gameState.progress.safeCrossing)} / 1`);
+  setHudStatus(hudElements.fractureState, fractureStatus.label, fractureStatus.state);
+  setHudText(hudElements.fractureDetail, fractureStatus.detail);
   setHudText(hudElements.instructions, instructions);
 }
 
@@ -466,6 +531,9 @@ function updateDiscs(deltaTime) {
         activateGearBank(disc.targetIndex);
         disc.state = "returning";
         gameState.progress.frozen = true;
+        if (gameState.fractureCycleStartedAt === null) {
+          gameState.fractureCycleStartedAt = gameState.elapsedTime + 10;
+        }
         recordSupply(158);
         gameState.freezeCount += 1;
         gameState.freezeEffect = {
@@ -563,6 +631,8 @@ function resizeCanvas() {
 
 function update(deltaTime) {
   const player = gameState.player;
+  const previousCenterX = player.x + player.width / 2;
+  const wasGrounded = player.grounded;
   const horizontal =
     Number(gameState.keys.has("ArrowRight") || gameState.keys.has("d")) -
     Number(gameState.keys.has("ArrowLeft") || gameState.keys.has("a"));
@@ -677,6 +747,29 @@ function update(deltaTime) {
     player.velocityY = 0;
   }
 
+  if (
+    wasGrounded &&
+    player.grounded &&
+    !gameState.progress.safeCrossing &&
+    getFractureCycleState() === "stable"
+  ) {
+    const fracture = getFrostFractures()[0];
+    if (fracture) {
+      const currentCenterX = player.x + player.width / 2;
+      const crossedFracture = (
+        previousCenterX <= fracture.centerX && currentCenterX >= fracture.centerX
+      ) || (
+        previousCenterX >= fracture.centerX && currentCenterX <= fracture.centerX
+      );
+      const platform = getPlatforms()[fracture.platformIndex];
+      const isOnPlatform = Math.abs(player.y + player.height - platform.y) < 1;
+      if (crossedFracture && isOnPlatform) {
+        gameState.progress.safeCrossing = true;
+        showStatus("SAFE CROSSING - FRACTURE DRILL COMPLETE");
+      }
+    }
+  }
+
   if (player.grounded && Math.abs(player.velocityX) > 8) {
     player.walkTime += deltaTime * 11;
   } else if (player.grounded) {
@@ -769,15 +862,15 @@ function drawFrostFracture(fracture) {
   context.stroke();
   context.shadowBlur = 0;
 
-  if (isWarning || isDanger) {
-    context.fillStyle = isWarning
+  context.fillStyle = isDanger
+    ? "#ff8297"
+    : isWarning
       ? `rgba(255, 209, 106, ${warningAlpha})`
-      : "#ff8297";
-    context.font = "700 7px system-ui, sans-serif";
-    context.textAlign = "center";
-    context.fillText(isDanger ? "UNSAFE" : "WARN", fracture.centerX, fracture.y - 5);
-    context.textAlign = "left";
-  }
+      : "#9effd7";
+  context.font = "700 7px system-ui, sans-serif";
+  context.textAlign = "center";
+  context.fillText(isDanger ? "UNSAFE" : isWarning ? "WARNING" : "STABLE", fracture.centerX, fracture.y - 5);
+  context.textAlign = "left";
   context.restore();
 }
 
@@ -941,6 +1034,13 @@ function drawTutorialPanel() {
   const height = 88;
   const aligned = gameState.progress.aligned;
   const frozen = gameState.progress.frozen;
+  const fractureCue = {
+    locked: "MOVE THE SHUTTER DISC",
+    arming: "FRACTURE DRILL STARTS SOON",
+    stable: "STABLE · SAFE TO CROSS",
+    warning: "WARNING · LEAVE PLATFORM",
+    danger: "UNSAFE · STAY OFF PLATFORM"
+  }[getFractureCycleState()];
 
   roundedRect(x, y, width, height, 8);
   context.fillStyle = "rgba(5, 23, 36, 0.94)";
@@ -957,19 +1057,30 @@ function drawTutorialPanel() {
   context.fillStyle = aligned ? "#baffff" : "#b5dce7";
   context.font = "600 7px system-ui, sans-serif";
   context.fillText(aligned ? "1  DISC ALIGNED" : "1  PUSH DISC · FACE ARRAY · F", x + 10, y + 38, width - 18);
-  context.fillStyle = frozen ? "#9effd7" : aligned ? "#b5dce7" : "#6b95a5";
-  context.fillText(frozen ? "2  SYNC LOCKED · GEARS FROZEN" : "2  WAIT FOR THE SYNC FLASH", x + 10, y + 56, width - 18);
+  context.fillStyle = frozen || gameState.progress.safeCrossing ? "#9effd7" : aligned ? "#b5dce7" : "#6b95a5";
+  context.fillText(
+    gameState.progress.safeCrossing
+      ? "3  SAFE CROSSING COMPLETE"
+      : frozen
+        ? "2  SYNC LOCKED · GEARS FROZEN"
+        : "2  WAIT FOR THE SYNC FLASH",
+    x + 10,
+    y + 56,
+    width - 18
+  );
 
-  context.fillStyle = "#6b95a5";
+  context.fillStyle = getFractureCycleState() === "danger"
+    ? "#ff8297"
+    : getFractureCycleState() === "warning"
+      ? "#ffd278"
+      : getFractureCycleState() === "stable"
+        ? "#9effd7"
+        : "#6b95a5";
   context.font = "7px system-ui, sans-serif";
   context.fillText(
     gameState.statusUntil > gameState.elapsedTime
       ? gameState.statusMessage
-      : gameState.stroboscopes[0].aligned
-        ? "DISC ALIGNED - WAIT FOR SYNC"
-        : gameState.progress.frozen
-          ? "TRAINING COMPLETE"
-          : "MOVE THE SHUTTER DISC",
+      : fractureCue,
     x + 10,
     y + 74,
     width - 18

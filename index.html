@@ -41,19 +41,26 @@
         <article class="hud-card">
           <span class="hud-label">CURRENT STEP</span>
           <strong id="hud-tutorial-step" class="hud-status" data-state="warning">ALIGN THE SHUTTER</strong>
-          <small>ALIGN · THEN FREEZE</small>
+          <small>ALIGN · FREEZE · CROSS SAFELY</small>
+        </article>
+
+        <article class="hud-card">
+          <span class="hud-label">FROST FRACTURE</span>
+          <strong id="hud-fracture-state" class="hud-status" data-state="idle">LOCKED</strong>
+          <small id="hud-fracture-detail">COMPLETE SHUTTER TRAINING</small>
         </article>
       </div>
 
       <div class="hud-progress">
         <div class="progress-heading">
           <strong>LEVEL 01 <span aria-hidden="true">·</span> SHUTTER TRAINING</strong>
-          <span id="hud-progress-label">0 / 2</span>
+          <span id="hud-progress-label">0 / 3</span>
         </div>
-        <progress id="hud-level-progress" max="2" value="0" aria-label="Tutorial objectives completed">0 of 2</progress>
+        <progress id="hud-level-progress" max="3" value="0" aria-label="Tutorial objectives completed">0 of 3</progress>
         <div class="progress-objectives">
           <span id="hud-alignment-progress">ALIGNMENT 0 / 1</span>
           <span id="hud-freeze-progress">GEAR FREEZE 0 / 1</span>
+          <span id="hud-crossing-progress">SAFE CROSSING 0 / 1</span>
         </div>
         <p id="hud-tutorial-instructions" class="tutorial-instructions">Walk into the shutter disc to move it. Face the array and press F to launch and align it.</p>
       </div>

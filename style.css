@@ -120,6 +120,11 @@ body {
   color: #ffd278;
 }
 
+.hud-status[data-state="danger"] {
+  color: #ff8297;
+  text-shadow: 0 0 10px rgba(255, 91, 121, 0.45);
+}
+
 .hud-status[data-state="idle"] {
   color: #829eac;
 }
@@ -320,6 +325,10 @@ kbd {
   .controls-panel {
     grid-template-columns: repeat(4, minmax(0, 1fr));
     align-items: center;
+  }
+
+  .hud-metrics {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
   }
 
   .controls-panel > .hud-label {

@@ -161,6 +161,105 @@ body {
   font-size: 0.61rem;
 }
 
+.throughput-panel {
+  display: grid;
+  gap: 7px;
+  padding: 10px 12px;
+  border: 1px solid #1d4152;
+  border-radius: 8px;
+  background: linear-gradient(135deg, rgba(13, 35, 49, 0.96), rgba(7, 24, 36, 0.96));
+  box-shadow: inset 0 1px rgba(145, 231, 245, 0.04);
+}
+
+.throughput-heading,
+.throughput-card-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.throughput-heading {
+  color: #c8eaf1;
+  font-size: 0.66rem;
+  letter-spacing: 0.09em;
+}
+
+#hud-total-throughput {
+  color: #83e9f4;
+  font-size: 0.61rem;
+  font-weight: 700;
+}
+
+.throughput-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.throughput-card {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid rgba(64, 132, 151, 0.42);
+  border-radius: 6px;
+  background: rgba(6, 24, 35, 0.68);
+}
+
+.throughput-card-heading {
+  color: #8db4c0;
+  font-size: 0.59rem;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+}
+
+.throughput-card-heading strong {
+  flex: 0 0 auto;
+  color: #e9fcff;
+  font-size: 0.72rem;
+  letter-spacing: 0;
+}
+
+.throughput-card-heading small {
+  color: #75cfe1;
+  font-size: 0.55rem;
+}
+
+.throughput-card progress {
+  display: block;
+  width: 100%;
+  height: 6px;
+  overflow: hidden;
+  appearance: none;
+  border: 0;
+  border-radius: 4px;
+  background: #193644;
+}
+
+.throughput-card progress::-webkit-progress-bar {
+  border-radius: 4px;
+  background: #193644;
+}
+
+.throughput-card progress::-webkit-progress-value {
+  border-radius: 4px;
+  background: linear-gradient(90deg, #39b9d1, #7dffe7);
+  box-shadow: 0 0 8px rgba(72, 235, 239, 0.4);
+}
+
+.throughput-card progress::-moz-progress-bar {
+  border-radius: 4px;
+  background: linear-gradient(90deg, #39b9d1, #7dffe7);
+}
+
+#hud-distribution-status {
+  margin: 0;
+  color: #8ba9b5;
+  font-size: 0.62rem;
+  line-height: 1.35;
+}
+
 .hud-progress {
   display: grid;
   gap: 7px;

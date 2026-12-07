@@ -51,6 +51,30 @@
         </article>
       </div>
 
+      <section class="throughput-panel" aria-label="Output chute throughput">
+        <div class="throughput-heading">
+          <strong>DUAL OUTPUT CHUTES</strong>
+          <span id="hud-total-throughput">TOTAL 0 / MIN</span>
+        </div>
+        <div class="throughput-grid">
+          <article class="throughput-card">
+            <div class="throughput-card-heading">
+              <span>CHUTE A · LEFT</span>
+              <strong><span id="hud-chute-a-rate">0</span> <small>/ MIN</small></strong>
+            </div>
+            <progress id="hud-chute-a-progress" max="500" value="0" aria-label="Chute A supply units per minute"></progress>
+          </article>
+          <article class="throughput-card">
+            <div class="throughput-card-heading">
+              <span>CHUTE B · RIGHT</span>
+              <strong><span id="hud-chute-b-rate">0</span> <small>/ MIN</small></strong>
+            </div>
+            <progress id="hud-chute-b-progress" max="500" value="0" aria-label="Chute B supply units per minute"></progress>
+          </article>
+        </div>
+        <p id="hud-distribution-status">Flow is balanced toward the lower-throughput chute.</p>
+      </section>
+
       <div class="hud-progress">
         <div class="progress-heading">
           <strong id="hud-level-heading">LEVEL 01 <span aria-hidden="true">·</span> SHUTTER TRAINING</strong>
@@ -82,7 +106,7 @@
       </div>
     </section>
 
-    <canvas id="game-canvas" aria-label="Level 01 cryogenic tutorial room">
+    <canvas id="game-canvas" aria-label="Level 01 cryogenic tutorial room with two supply output chutes">
       Your browser does not support the HTML canvas.
     </canvas>
   </main>

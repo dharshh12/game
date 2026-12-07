@@ -1,6 +1,8 @@
 const canvas = document.querySelector("#game-canvas");
 const context = canvas.getContext("2d");
 const REQUIRED_GEAR_COUNT = 2;
+const OUTPUT_CHUTE_COUNT = 2;
+const MAX_DISPLAYED_CHUTE_THROUGHPUT = 500;
 const hudElements = {
   playerState: document.querySelector("#hud-player-state"),
   playerDetail: document.querySelector("#hud-player-detail"),
@@ -15,6 +17,16 @@ const hudElements = {
   alignmentProgress: document.querySelector("#hud-alignment-progress"),
   freezeProgress: document.querySelector("#hud-freeze-progress"),
   crossingProgress: document.querySelector("#hud-crossing-progress"),
+  totalThroughput: document.querySelector("#hud-total-throughput"),
+  chuteRates: [
+    document.querySelector("#hud-chute-a-rate"),
+    document.querySelector("#hud-chute-b-rate")
+  ],
+  chuteProgress: [
+    document.querySelector("#hud-chute-a-progress"),
+    document.querySelector("#hud-chute-b-progress")
+  ],
+  distributionStatus: document.querySelector("#hud-distribution-status"),
   fractureState: document.querySelector("#hud-fracture-state"),
   fractureDetail: document.querySelector("#hud-fracture-detail"),
   instructions: document.querySelector("#hud-tutorial-instructions"),
@@ -45,6 +57,8 @@ const gameState = {
   ],
   frostValue: 9842,
   supplyEvents: [],
+  outputChutes: Array.from({ length: OUTPUT_CHUTE_COUNT }, () => ({ flashUntil: 0 })),
+  nextChuteForRemainder: 0,
   freezeCount: 0,
   fractureCycleStartedAt: null,
   levelComplete: false,
@@ -358,11 +372,22 @@ function setHudStatus(element, label, state) {
 }
 
 function recordSupply(amount) {
+  if (!Number.isFinite(amount) || amount <= 0) {
+    throw new RangeError("Supply amount must be a positive number.");
+  }
+
+  const throughput = getChuteThroughputs();
+  const chuteAmounts = allocateSupply(amount, throughput);
   gameState.frostValue += amount;
-  gameState.supplyEvents.push({ time: gameState.elapsedTime, amount });
+  gameState.supplyEvents.push({ time: gameState.elapsedTime, amount, chuteAmounts });
   gameState.supplyEvents = gameState.supplyEvents.filter(
     (event) => event.time >= gameState.elapsedTime - 60
   );
+  for (let index = 0; index < OUTPUT_CHUTE_COUNT; index += 1) {
+    if (chuteAmounts[index] > 0) {
+      gameState.outputChutes[index].flashUntil = gameState.elapsedTime + 1;
+    }
+  }
 }
 
 function getSupplyThroughput() {
@@ -371,6 +396,62 @@ function getSupplyThroughput() {
     (total, event) => total + (event.time >= cutoff ? event.amount : 0),
     0
   );
+}
+
+function getChuteThroughputs() {
+  const cutoff = gameState.elapsedTime - 60;
+  return gameState.outputChutes.map((_, index) =>
+    gameState.supplyEvents.reduce(
+      (total, event) => total + (event.time >= cutoff ? event.chuteAmounts[index] : 0),
+      0
+    )
+  );
+}
+
+function allocateSupply(amount, throughput) {
+  const allocation = [0, 0];
+  let remaining = amount;
+  const lowerThroughputIndex = throughput[0] <= throughput[1] ? 0 : 1;
+  const difference = Math.abs(throughput[0] - throughput[1]);
+  const catchUpAmount = Math.min(remaining, difference);
+
+  allocation[lowerThroughputIndex] += catchUpAmount;
+  remaining -= catchUpAmount;
+
+  const sharedAmount = Math.floor(remaining / OUTPUT_CHUTE_COUNT);
+  allocation[0] += sharedAmount;
+  allocation[1] += sharedAmount;
+  remaining -= sharedAmount * OUTPUT_CHUTE_COUNT;
+
+  if (remaining > 0) {
+    allocation[gameState.nextChuteForRemainder] += remaining;
+    gameState.nextChuteForRemainder = (gameState.nextChuteForRemainder + 1) % OUTPUT_CHUTE_COUNT;
+  }
+
+  return allocation;
+}
+
+function updateOutputHud() {
+  const chuteThroughputs = getChuteThroughputs();
+  const totalThroughput = getSupplyThroughput();
+
+  setHudText(hudElements.totalThroughput, `TOTAL ${totalThroughput.toLocaleString("en-US")} / MIN`);
+  for (let index = 0; index < OUTPUT_CHUTE_COUNT; index += 1) {
+    const throughput = chuteThroughputs[index];
+    const displayedThroughput = Math.min(throughput, MAX_DISPLAYED_CHUTE_THROUGHPUT);
+    setHudText(hudElements.chuteRates[index], throughput.toLocaleString("en-US"));
+    if (hudElements.chuteProgress[index].value !== displayedThroughput) {
+      hudElements.chuteProgress[index].value = displayedThroughput;
+    }
+  }
+
+  const difference = Math.abs(chuteThroughputs[0] - chuteThroughputs[1]);
+  const distributionStatus = totalThroughput === 0
+    ? "READY · FLOW ROUTES TO THE LOWER-THROUGHPUT CHUTE"
+    : difference === 0
+      ? "BALANCED FLOW · BOTH CHUTES SHARE THE SUPPLY"
+      : `BALANCING FLOW · CHUTE ${chuteThroughputs[0] < chuteThroughputs[1] ? "A" : "B"} PRIORITIZED`;
+  setHudText(hudElements.distributionStatus, distributionStatus);
 }
 
 function getGearBankState(arrayIndex) {
@@ -468,6 +549,7 @@ function updateHud() {
 
   setHudStatus(hudElements.playerState, playerState.label, playerState.state);
   setHudText(hudElements.playerDetail, `POSITION ${position}% · FACING ${facing}`);
+  updateOutputHud();
   if (gameState.currentLevel === 2) {
     updateLevel2Hud();
     return;
@@ -919,6 +1001,74 @@ function drawPipe(x1, y1, x2, y2, lineWidth) {
   context.strokeStyle = "rgba(112, 235, 255, 0.8)";
   context.lineWidth = Math.max(2, lineWidth * 0.16);
   context.stroke();
+}
+
+function drawOutputChutes() {
+  const wallInset = Math.max(14, gameState.width * 0.055);
+  const chuteWidth = Math.min(64, Math.max(42, gameState.width * 0.16));
+  const chuteHeight = Math.min(56, Math.max(30, gameState.height * 0.07));
+  const chuteY = getFloorY() + 10;
+  const centerInset = Math.max(chuteWidth / 2 + 5, wallInset + 8);
+  const centers = [centerInset, gameState.width - centerInset];
+
+  for (let index = 0; index < OUTPUT_CHUTE_COUNT; index += 1) {
+    const centerX = centers[index];
+    const trunkX = index === 0 ? wallInset + 8 : gameState.width - wallInset - 8;
+    const isReceiving = gameState.outputChutes[index].flashUntil > gameState.elapsedTime;
+    const letter = index === 0 ? "A" : "B";
+    drawPipe(trunkX, gameState.height * 0.77, centerX, gameState.height * 0.77, 7);
+    drawPipe(centerX, gameState.height * 0.77, centerX, chuteY + 4, 7);
+
+    if (isReceiving) {
+      context.save();
+      context.fillStyle = "#d7fff8";
+      context.shadowColor = "#75fff0";
+      context.shadowBlur = 7;
+      for (let particle = 0; particle < 3; particle += 1) {
+        const progress = (gameState.elapsedTime * 2.8 + particle / 3) % 1;
+        const particleY = gameState.height * 0.77 + (chuteY + 4 - gameState.height * 0.77) * progress;
+        context.beginPath();
+        context.arc(centerX, particleY, 2, 0, Math.PI * 2);
+        context.fill();
+      }
+      context.restore();
+    }
+
+    context.save();
+    context.shadowColor = isReceiving ? "#91fff0" : "#32cde8";
+    context.shadowBlur = isReceiving ? 16 : 5;
+
+    const metal = context.createLinearGradient(centerX, chuteY, centerX, chuteY + chuteHeight);
+    metal.addColorStop(0, isReceiving ? "#bafff7" : "#6babbc");
+    metal.addColorStop(0.18, "#315d70");
+    metal.addColorStop(1, "#102839");
+    context.beginPath();
+    context.moveTo(centerX - chuteWidth / 2, chuteY);
+    context.lineTo(centerX + chuteWidth / 2, chuteY);
+    context.lineTo(centerX + chuteWidth * 0.36, chuteY + chuteHeight);
+    context.lineTo(centerX - chuteWidth * 0.36, chuteY + chuteHeight);
+    context.closePath();
+    context.fillStyle = metal;
+    context.fill();
+    context.strokeStyle = isReceiving
+      ? "rgba(186, 255, 247, 0.96)"
+      : "rgba(112, 235, 255, 0.68)";
+    context.lineWidth = isReceiving ? 2 : 1;
+    context.stroke();
+    context.shadowBlur = 0;
+
+    context.beginPath();
+    context.moveTo(centerX - chuteWidth * 0.32, chuteY + 5);
+    context.lineTo(centerX + chuteWidth * 0.32, chuteY + 5);
+    context.strokeStyle = isReceiving ? "#d7fff8" : "#87eafa";
+    context.lineWidth = 2;
+    context.stroke();
+    context.fillStyle = isReceiving ? "#d7fff8" : "#a5dce7";
+    context.font = "700 7px system-ui, sans-serif";
+    context.textAlign = "center";
+    context.fillText(`OUT ${letter}`, centerX, chuteY + chuteHeight * 0.72);
+    context.restore();
+  }
 }
 
 function drawPlatform(x, y, width, height) {
@@ -1650,6 +1800,7 @@ function render() {
     context.lineTo(width / 2 + (x - width / 2) * 1.8, height);
   }
   context.stroke();
+  drawOutputChutes();
 
   for (const gear of gameState.gears) {
     drawGear(gear);
@@ -1708,6 +1859,11 @@ function enterLevel2() {
   gameState.currentLevel = 2;
   gameState.elapsedTime = 0;
   gameState.lastFrameTime = 0;
+  gameState.supplyEvents = [];
+  gameState.nextChuteForRemainder = 0;
+  for (const chute of gameState.outputChutes) {
+    chute.flashUntil = 0;
+  }
   gameState.stroboscopes = [
     { side: "left", activeUntil: 0, aligned: false },
     { side: "right", activeUntil: 0, aligned: false }
@@ -1736,7 +1892,7 @@ function enterLevel2() {
   gameState.freezeEffect.activeUntil = 0;
   hudElements.headerBay.textContent = "SPLIT-LANE VAULT · SYSTEMS ONLINE";
   hudElements.headerLevel.textContent = "LEVEL 02 / SPLIT-LANE STORAGE";
-  canvas.setAttribute("aria-label", "Level 02 split-lane cryogenic vault");
+  canvas.setAttribute("aria-label", "Level 02 split-lane cryogenic vault with two supply output chutes");
   document.title = "Level 02 Split-Lane Vault | Cryogenic Storage Vault";
   updateHud();
   render();

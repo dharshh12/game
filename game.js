@@ -68,19 +68,31 @@ const hudElements = {
   headerLevel: document.querySelector("#header-level-label"),
   headerScore: document.querySelector("#header-score"),
   headerIntegrity: document.querySelector("#header-integrity"),
+  btnMenu: document.querySelector("#btn-menu"),
   btnPause: document.querySelector("#btn-pause"),
   btnRestart: document.querySelector("#btn-restart"),
   btnMute: document.querySelector("#btn-mute"),
+  mainMenu: document.querySelector("#main-menu"),
+  gameHud: document.querySelector("#game-hud"),
+  btnPlayCampaign: document.querySelector("#btn-play-campaign"),
+  menuClearedSummary: document.querySelector("#menu-cleared-summary"),
+  menuBestScore: document.querySelector("#menu-best-score"),
+  levelCards: [1, 2, 3, 4].map((level) => document.querySelector(`#select-level-${level}`)),
+  levelBadges: [1, 2, 3, 4].map((level) => document.querySelector(`#level-badge-${level}`)),
   overlay: document.querySelector("#game-overlay"),
   overlayTag: document.querySelector("#overlay-tag"),
   overlayTitle: document.querySelector("#overlay-title"),
   overlayDetail: document.querySelector("#overlay-detail"),
   overlayScore: document.querySelector("#overlay-score"),
   overlayPrimary: document.querySelector("#overlay-primary"),
-  overlaySecondary: document.querySelector("#overlay-secondary")
+  overlaySecondary: document.querySelector("#overlay-secondary"),
+  overlayMenu: document.querySelector("#overlay-menu")
 };
 
+const PROGRESS_STORAGE_KEY = "cryo_vault_progress_v1";
+
 const gameState = {
+  screen: "menu",
   currentLevel: 1,
   width: 0,
   height: 0,
@@ -93,6 +105,8 @@ const gameState = {
   victory: false,
   failureReason: "",
   score: 0,
+  bestScore: 0,
+  clearedLevels: { 1: false, 2: false, 3: false, 4: false },
   levelStartScore: 0,
   integrity: 100,
   keys: new Set(),
@@ -269,8 +283,147 @@ function playSoundEffect(effect) {
   }
 }
 
+function loadSavedProgress() {
+  try {
+    const raw = window.localStorage.getItem(PROGRESS_STORAGE_KEY);
+    if (!raw) {
+      return;
+    }
+    const parsed = JSON.parse(raw);
+    if (Number.isFinite(parsed.bestScore)) {
+      gameState.bestScore = Math.max(0, Math.round(parsed.bestScore));
+    }
+    if (parsed.clearedLevels && typeof parsed.clearedLevels === "object") {
+      for (const level of [1, 2, 3, 4]) {
+        gameState.clearedLevels[level] = Boolean(parsed.clearedLevels[level]);
+      }
+    }
+  } catch {
+    // Ignore storage errors in restricted environments.
+  }
+}
+
+function saveProgress() {
+  try {
+    window.localStorage.setItem(
+      PROGRESS_STORAGE_KEY,
+      JSON.stringify({
+        bestScore: gameState.bestScore,
+        clearedLevels: gameState.clearedLevels
+      })
+    );
+  } catch {
+    // Ignore storage errors in restricted environments.
+  }
+}
+
+function markLevelCleared(level) {
+  gameState.clearedLevels[level] = true;
+  if (gameState.score > gameState.bestScore) {
+    gameState.bestScore = gameState.score;
+  }
+  saveProgress();
+  updateMainMenuUi();
+}
+
+function updateMainMenuUi() {
+  const clearedCount = [1, 2, 3, 4].filter((lvl) => gameState.clearedLevels[lvl]).length;
+  if (hudElements.menuClearedSummary) {
+    setHudText(hudElements.menuClearedSummary, `${clearedCount} / 4 SECTORS CLEARED`);
+  }
+  if (hudElements.menuBestScore) {
+    setHudText(hudElements.menuBestScore, `BEST SCORE ${gameState.bestScore.toLocaleString("en-US")}`);
+  }
+  const nextSector = [1, 2, 3, 4].find((lvl) => !gameState.clearedLevels[lvl]) || 1;
+  if (hudElements.btnPlayCampaign) {
+    setHudText(
+      hudElements.btnPlayCampaign,
+      clearedCount === 0
+        ? "START CAMPAIGN (LEVEL 01)"
+        : clearedCount === 4
+          ? "REPLAY CAMPAIGN (LEVEL 01)"
+          : `CONTINUE CAMPAIGN (LEVEL 0${nextSector})`
+    );
+  }
+  for (let index = 0; index < 4; index += 1) {
+    const level = index + 1;
+    const cleared = Boolean(gameState.clearedLevels[level]);
+    const card = hudElements.levelCards[index];
+    const badge = hudElements.levelBadges[index];
+    if (card) {
+      card.dataset.cleared = String(cleared);
+    }
+    if (badge) {
+      setHudText(badge, cleared ? "CLEARED" : "AVAILABLE");
+    }
+  }
+}
+
+function openMainMenu() {
+  gameState.screen = "menu";
+  gameState.paused = false;
+  gameState.failed = false;
+  gameState.victory = false;
+  gameState.keys.clear();
+  gameState.jumpQueued = false;
+  gameState.launchQueued = false;
+  if (hudElements.mainMenu) {
+    hudElements.mainMenu.hidden = false;
+  }
+  if (hudElements.gameHud) {
+    hudElements.gameHud.hidden = true;
+  }
+  if (hudElements.overlay) {
+    hudElements.overlay.hidden = true;
+  }
+  if (hudElements.btnPause) {
+    hudElements.btnPause.disabled = true;
+    hudElements.btnPause.setAttribute("aria-pressed", "false");
+    setHudText(hudElements.btnPause, "PAUSE (P)");
+  }
+  if (hudElements.btnRestart) {
+    hudElements.btnRestart.disabled = true;
+  }
+  hudElements.headerBay.textContent = "CRYOGENIC VAULT · COMMAND CONSOLE";
+  hudElements.headerLevel.textContent = "MAIN MENU / LEVEL SELECT";
+  document.title = "Cryogenic Storage Vault | Main Menu";
+  updateMainMenuUi();
+  resizeCanvas();
+  render();
+}
+
+function launchLevelFromMenu(level) {
+  gameState.screen = "playing";
+  if (hudElements.mainMenu) {
+    hudElements.mainMenu.hidden = true;
+  }
+  if (hudElements.gameHud) {
+    hudElements.gameHud.hidden = false;
+  }
+  if (hudElements.btnPause) {
+    hudElements.btnPause.disabled = false;
+  }
+  if (hudElements.btnRestart) {
+    hudElements.btnRestart.disabled = false;
+  }
+  resizeCanvas();
+  if (level === 4) {
+    enterLevel4(true);
+  } else if (level === 3) {
+    enterLevel3(true);
+  } else if (level === 2) {
+    enterLevel2(true);
+  } else {
+    enterLevel1(true);
+  }
+}
+
 function addScore(points, x, y, label) {
   gameState.score = Math.max(0, Math.round(gameState.score + points));
+  if (gameState.score > gameState.bestScore) {
+    gameState.bestScore = gameState.score;
+    saveProgress();
+  }
   if (x !== undefined && y !== undefined && label) {
     spawnPopup(x, y, label, points >= 0 ? "#7dffe7" : "#ff8297");
   }
@@ -322,20 +475,27 @@ function updateOverlayUi() {
 
   if (gameState.victory) {
     const perf = gameState.level4Performance;
+    const clearedCount = [1, 2, 3, 4].filter((lvl) => gameState.clearedLevels[lvl]).length;
     overlay.hidden = false;
     overlay.dataset.mode = "victory";
     setHudText(hudElements.overlayTag, "CAMPAIGN VICTORY");
-    setHudText(hudElements.overlayTitle, "EXTREME VAULT STABILIZED");
+    setHudText(hudElements.overlayTitle, "ALL VAULT SECTORS STABILIZED");
     setHudText(
       hudElements.overlayDetail,
       perf
-        ? `${perf.grade} FLOW · A ${perf.chuteThroughputs[0]} / B ${perf.chuteThroughputs[1]} · Δ ${perf.balancePercent.toFixed(1)}% · ${formatLevelTime(perf.completionTime)}`
+        ? `${perf.grade} FLOW · A ${perf.chuteThroughputs[0]} / B ${perf.chuteThroughputs[1]} · Δ ${perf.balancePercent.toFixed(1)}% · ${formatLevelTime(perf.completionTime)} · ${clearedCount} / 4 CLEARED`
         : "All four cryogenic vaults synchronized."
     );
-    setHudText(hudElements.overlayScore, `FINAL SCORE ${gameState.score.toLocaleString("en-US")}`);
+    setHudText(
+      hudElements.overlayScore,
+      `FINAL SCORE ${gameState.score.toLocaleString("en-US")} · BEST ${gameState.bestScore.toLocaleString("en-US")}`
+    );
     setHudText(hudElements.overlayPrimary, "PLAY AGAIN (LEVEL 01)");
     setHudText(hudElements.overlaySecondary, "REPLAY LEVEL 04");
     hudElements.overlaySecondary.hidden = false;
+    if (hudElements.overlayMenu) {
+      hudElements.overlayMenu.hidden = false;
+    }
     return;
   }
 
@@ -376,7 +536,7 @@ function updateOverlayUi() {
 }
 
 function togglePause() {
-  if (gameState.failed || gameState.victory) {
+  if (gameState.screen !== "playing" || gameState.failed || gameState.victory) {
     return;
   }
   gameState.paused = !gameState.paused;

@@ -19,13 +19,67 @@
         <span id="header-score" class="header-pill">SCORE 0</span>
         <span id="header-integrity" class="header-pill" data-state="active">INTEGRITY 100%</span>
         <span id="header-level-label" class="header-phase">LEVEL 01 <span aria-hidden="true">/</span> TUTORIAL ROOM</span>
+        <button id="btn-menu" class="header-btn" type="button">MENU</button>
         <button id="btn-pause" class="header-btn" type="button" aria-pressed="false">PAUSE (P)</button>
         <button id="btn-restart" class="header-btn" type="button">RESTART (R)</button>
         <button id="btn-mute" class="header-btn" type="button" aria-pressed="false">SFX ON (M)</button>
       </div>
     </header>
 
-    <section class="game-hud" aria-label="Tutorial status and controls">
+    <section id="main-menu" class="main-menu" aria-label="Main menu and level selection">
+      <div class="menu-hero">
+        <span class="menu-eyebrow">CRYOGENIC STORAGE VAULT · RELEASE EDITION</span>
+        <h2>STABILIZE THE VAULT SECTORS</h2>
+        <p>Align shutter discs, synchronize multi-array stroboscopes, navigate unstable frost fractures, and balance dual cryogenic output chutes across four escalating sectors.</p>
+        <div class="menu-meta">
+          <span id="menu-cleared-summary" class="header-pill">0 / 4 SECTORS CLEARED</span>
+          <span id="menu-best-score" class="header-pill">BEST SCORE 0</span>
+        </div>
+        <div class="menu-primary-actions">
+          <button id="btn-play-campaign" class="completion-action menu-cta" type="button">START CAMPAIGN (LEVEL 01)</button>
+        </div>
+      </div>
+
+      <div class="level-select-grid" role="list" aria-label="Vault levels">
+        <button id="select-level-1" class="level-card" type="button" data-level="1">
+          <div class="level-card-top">
+            <span class="level-num">SECTOR 01</span>
+            <span id="level-badge-1" class="level-badge">AVAILABLE</span>
+          </div>
+          <strong>SHUTTER TRAINING</strong>
+          <small>Single stroboscope, dual gear freeze &amp; fracture crossing drill.</small>
+        </button>
+
+        <button id="select-level-2" class="level-card" type="button" data-level="2">
+          <div class="level-card-top">
+            <span class="level-num">SECTOR 02</span>
+            <span id="level-badge-2" class="level-badge">AVAILABLE</span>
+          </div>
+          <strong>SPLIT-LANE STORAGE</strong>
+          <small>Sequential left-to-right dual lock &amp; balanced chute flow (300/min).</small>
+        </button>
+
+        <button id="select-level-3" class="level-card" type="button" data-level="3">
+          <div class="level-card-top">
+            <span class="level-num">SECTOR 03</span>
+            <span id="level-badge-3" class="level-badge">AVAILABLE</span>
+          </div>
+          <strong>MULTI-LANE VAULT</strong>
+          <small>Tri-array strobe cadence, precision floor markers &amp; dynamic fractures.</small>
+        </button>
+
+        <button id="select-level-4" class="level-card" type="button" data-level="4">
+          <div class="level-card-top">
+            <span class="level-num">SECTOR 04</span>
+            <span id="level-badge-4" class="level-badge">AVAILABLE</span>
+          </div>
+          <strong>EXTREME VAULT</strong>
+          <small>Quad-array simultaneous lock, cross-aligned discs, cryo vents &amp; 420/min chutes.</small>
+        </button>
+      </div>
+    </section>
+
+    <section id="game-hud" class="game-hud" aria-label="Vault status and controls" hidden>
       <div class="hud-metrics">
         <article class="hud-card">
           <span class="hud-label">PLAYER</span>
@@ -129,6 +183,7 @@
           <div class="overlay-actions">
             <button id="overlay-primary" class="completion-action" type="button">RESUME</button>
             <button id="overlay-secondary" class="completion-action overlay-alt" type="button">RESTART LEVEL</button>
+            <button id="overlay-menu" class="completion-action overlay-alt" type="button">MAIN MENU</button>
           </div>
         </div>
       </div>

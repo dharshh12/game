@@ -15,7 +15,14 @@
         <h1>Cryogenic Storage Vault</h1>
         <p id="header-bay-label">TRAINING BAY <span aria-hidden="true">·</span> SYSTEMS ONLINE</p>
       </div>
-      <span id="header-level-label" class="header-phase">LEVEL 01 <span aria-hidden="true">/</span> TUTORIAL ROOM</span>
+      <div class="header-status">
+        <span id="header-score" class="header-pill">SCORE 0</span>
+        <span id="header-integrity" class="header-pill" data-state="active">INTEGRITY 100%</span>
+        <span id="header-level-label" class="header-phase">LEVEL 01 <span aria-hidden="true">/</span> TUTORIAL ROOM</span>
+        <button id="btn-pause" class="header-btn" type="button" aria-pressed="false">PAUSE (P)</button>
+        <button id="btn-restart" class="header-btn" type="button">RESTART (R)</button>
+        <button id="btn-mute" class="header-btn" type="button" aria-pressed="false">SFX ON (M)</button>
+      </div>
     </header>
 
     <section class="game-hud" aria-label="Tutorial status and controls">
@@ -105,12 +112,27 @@
         <span class="control-item"><kbd>A</kbd><kbd>D</kbd><span>Move</span></span>
         <span class="control-item"><kbd>SPACE</kbd><span>Jump</span></span>
         <span class="control-item"><kbd>F</kbd><span>Launch shutter disc <em>face the array</em></span></span>
+        <span class="control-item"><kbd>P</kbd><kbd>R</kbd><kbd>M</kbd><span>Pause / Restart / Mute</span></span>
       </div>
     </section>
 
-    <canvas id="game-canvas" aria-label="Level 01 cryogenic tutorial room with two supply output chutes">
-      Your browser does not support the HTML canvas.
-    </canvas>
+    <div class="canvas-stage">
+      <canvas id="game-canvas" aria-label="Level 01 cryogenic tutorial room with two supply output chutes">
+        Your browser does not support the HTML canvas.
+      </canvas>
+      <div id="game-overlay" class="game-overlay" role="dialog" aria-modal="false" aria-live="assertive" hidden>
+        <div class="overlay-card">
+          <span id="overlay-tag" class="overlay-tag">SYSTEM PAUSED</span>
+          <h2 id="overlay-title">VAULT OPERATIONS PAUSED</h2>
+          <p id="overlay-detail">Press P or click Resume to continue cryogenic stabilization.</p>
+          <div id="overlay-score" class="overlay-score">SCORE 0</div>
+          <div class="overlay-actions">
+            <button id="overlay-primary" class="completion-action" type="button">RESUME</button>
+            <button id="overlay-secondary" class="completion-action overlay-alt" type="button">RESTART LEVEL</button>
+          </div>
+        </div>
+      </div>
+    </div>
   </main>
 </body>
 </html>

@@ -65,7 +65,19 @@ const hudElements = {
   enterLevel3: document.querySelector("#enter-level-3"),
   enterLevel4: document.querySelector("#enter-level-4"),
   headerBay: document.querySelector("#header-bay-label"),
-  headerLevel: document.querySelector("#header-level-label")
+  headerLevel: document.querySelector("#header-level-label"),
+  headerScore: document.querySelector("#header-score"),
+  headerIntegrity: document.querySelector("#header-integrity"),
+  btnPause: document.querySelector("#btn-pause"),
+  btnRestart: document.querySelector("#btn-restart"),
+  btnMute: document.querySelector("#btn-mute"),
+  overlay: document.querySelector("#game-overlay"),
+  overlayTag: document.querySelector("#overlay-tag"),
+  overlayTitle: document.querySelector("#overlay-title"),
+  overlayDetail: document.querySelector("#overlay-detail"),
+  overlayScore: document.querySelector("#overlay-score"),
+  overlayPrimary: document.querySelector("#overlay-primary"),
+  overlaySecondary: document.querySelector("#overlay-secondary")
 };
 
 const gameState = {
@@ -75,6 +87,14 @@ const gameState = {
   elapsedTime: 0,
   lastFrameTime: 0,
   running: true,
+  paused: false,
+  muted: false,
+  failed: false,
+  victory: false,
+  failureReason: "",
+  score: 0,
+  levelStartScore: 0,
+  integrity: 100,
   keys: new Set(),
   jumpQueued: false,
   interactQueued: false,
@@ -141,6 +161,17 @@ const gameState = {
   },
   gearPumpAccumulators: [0, 0, 0, 0],
   lastVentHitAt: -10,
+  floatingPopups: [],
+  screenShake: {
+    intensity: 0,
+    until: 0
+  },
+  transition: {
+    label: "",
+    sublabel: "",
+    startedAt: -10,
+    until: -10
+  },
   statusMessage: "",
   statusUntil: 0,
   player: {
@@ -155,6 +186,246 @@ const gameState = {
     walkTime: 0
   }
 };
+
+let audioContext = null;
+
+function getAudioContext() {
+  if (gameState.muted || typeof window === "undefined") {
+    return null;
+  }
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  if (!AudioCtx) {
+    return null;
+  }
+  if (!audioContext) {
+    try {
+      audioContext = new AudioCtx();
+    } catch {
+      return null;
+    }
+  }
+  if (audioContext.state === "suspended") {
+    audioContext.resume().catch(() => {});
+  }
+  return audioContext;
+}
+
+function playTone(ctx, startOffset, duration, startFreq, endFreq, type, gainPeak) {
+  const now = ctx.currentTime + startOffset;
+  const oscillator = ctx.createOscillator();
+  const gain = ctx.createGain();
+  oscillator.type = type;
+  oscillator.frequency.setValueAtTime(startFreq, now);
+  if (endFreq !== startFreq) {
+    oscillator.frequency.exponentialRampToValueAtTime(Math.max(20, endFreq), now + duration);
+  }
+  gain.gain.setValueAtTime(0.0001, now);
+  gain.gain.linearRampToValueAtTime(gainPeak, now + 0.012);
+  gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+  oscillator.connect(gain);
+  gain.connect(ctx.destination);
+  oscillator.start(now);
+  oscillator.stop(now + duration + 0.02);
+}
+
+function playSoundEffect(effect) {
+  const ctx = getAudioContext();
+  if (!ctx) {
+    return;
+  }
+  try {
+    if (effect === "launch") {
+      playTone(ctx, 0, 0.11, 240, 560, "triangle", 0.08);
+    } else if (effect === "freeze") {
+      playTone(ctx, 0, 0.18, 523.25, 523.25, "sine", 0.08);
+      playTone(ctx, 0.04, 0.2, 659.25, 659.25, "sine", 0.07);
+      playTone(ctx, 0.08, 0.24, 1046.5, 1046.5, "sine", 0.06);
+    } else if (effect === "miss") {
+      playTone(ctx, 0, 0.16, 185, 110, "sawtooth", 0.06);
+    } else if (effect === "fracture") {
+      playTone(ctx, 0, 0.2, 310, 72, "sawtooth", 0.09);
+      playTone(ctx, 0.02, 0.15, 160, 58, "square", 0.05);
+    } else if (effect === "levelComplete") {
+      playTone(ctx, 0, 0.12, 523.25, 523.25, "triangle", 0.08);
+      playTone(ctx, 0.1, 0.12, 659.25, 659.25, "triangle", 0.08);
+      playTone(ctx, 0.2, 0.14, 783.99, 783.99, "triangle", 0.08);
+      playTone(ctx, 0.3, 0.28, 1046.5, 1046.5, "sine", 0.09);
+    } else if (effect === "victory") {
+      playTone(ctx, 0, 0.12, 523.25, 523.25, "triangle", 0.08);
+      playTone(ctx, 0.09, 0.12, 659.25, 659.25, "triangle", 0.08);
+      playTone(ctx, 0.18, 0.12, 783.99, 783.99, "triangle", 0.08);
+      playTone(ctx, 0.27, 0.12, 987.77, 987.77, "triangle", 0.08);
+      playTone(ctx, 0.36, 0.36, 1046.5, 1318.5, "sine", 0.1);
+    } else if (effect === "fail") {
+      playTone(ctx, 0, 0.18, 340, 220, "sawtooth", 0.08);
+      playTone(ctx, 0.16, 0.28, 210, 95, "sawtooth", 0.08);
+    } else if (effect === "click") {
+      playTone(ctx, 0, 0.05, 660, 720, "sine", 0.05);
+    }
+  } catch {
+    // Audio playback may fail if blocked by browser policy.
+  }
+}
+
+function addScore(points, x, y, label) {
+  gameState.score = Math.max(0, Math.round(gameState.score + points));
+  if (x !== undefined && y !== undefined && label) {
+    spawnPopup(x, y, label, points >= 0 ? "#7dffe7" : "#ff8297");
+  }
+}
+
+function spawnPopup(x, y, text, color = "#aaffff") {
+  gameState.floatingPopups.push({
+    x,
+    y,
+    text,
+    color,
+    startedAt: gameState.elapsedTime,
+    until: gameState.elapsedTime + 1.1
+  });
+  if (gameState.floatingPopups.length > 18) {
+    gameState.floatingPopups.shift();
+  }
+}
+
+function triggerScreenShake(intensity, duration = 0.24) {
+  gameState.screenShake.intensity = Math.max(gameState.screenShake.intensity, intensity);
+  gameState.screenShake.until = Math.max(gameState.screenShake.until, gameState.elapsedTime + duration);
+}
+
+function startLevelTransition(label, sublabel) {
+  gameState.transition = {
+    label,
+    sublabel,
+    startedAt: gameState.elapsedTime,
+    until: gameState.elapsedTime + 1.15
+  };
+}
+
+function adjustIntegrity(delta, reason) {
+  if (gameState.currentLevel < 3 || gameState.failed || gameState.victory) {
+    return;
+  }
+  gameState.integrity = Math.max(0, Math.min(100, gameState.integrity + delta));
+  if (gameState.integrity <= 0) {
+    triggerFailure(reason || "CRYO SUIT INTEGRITY DEPLETED");
+  }
+}
+
+function updateOverlayUi() {
+  const overlay = hudElements.overlay;
+  if (!overlay) {
+    return;
+  }
+
+  if (gameState.victory) {
+    const perf = gameState.level4Performance;
+    overlay.hidden = false;
+    overlay.dataset.mode = "victory";
+    setHudText(hudElements.overlayTag, "CAMPAIGN VICTORY");
+    setHudText(hudElements.overlayTitle, "EXTREME VAULT STABILIZED");
+    setHudText(
+      hudElements.overlayDetail,
+      perf
+        ? `${perf.grade} FLOW · A ${perf.chuteThroughputs[0]} / B ${perf.chuteThroughputs[1]} · Δ ${perf.balancePercent.toFixed(1)}% · ${formatLevelTime(perf.completionTime)}`
+        : "All four cryogenic vaults synchronized."
+    );
+    setHudText(hudElements.overlayScore, `FINAL SCORE ${gameState.score.toLocaleString("en-US")}`);
+    setHudText(hudElements.overlayPrimary, "PLAY AGAIN (LEVEL 01)");
+    setHudText(hudElements.overlaySecondary, "REPLAY LEVEL 04");
+    hudElements.overlaySecondary.hidden = false;
+    return;
+  }
+
+  if (gameState.failed) {
+    overlay.hidden = false;
+    overlay.dataset.mode = "failure";
+    setHudText(hudElements.overlayTag, "SYSTEM FAILURE");
+    setHudText(hudElements.overlayTitle, "CRYO VAULT BREACH");
+    setHudText(
+      hudElements.overlayDetail,
+      `${gameState.failureReason}. Retry the current level or restart from Level 01.`
+    );
+    setHudText(hudElements.overlayScore, `SCORE ${gameState.score.toLocaleString("en-US")}`);
+    setHudText(hudElements.overlayPrimary, "RETRY LEVEL (R)");
+    setHudText(hudElements.overlaySecondary, "RESTART CAMPAIGN");
+    hudElements.overlaySecondary.hidden = false;
+    return;
+  }
+
+  if (gameState.paused) {
+    overlay.hidden = false;
+    overlay.dataset.mode = "paused";
+    setHudText(hudElements.overlayTag, "SYSTEM PAUSED");
+    setHudText(hudElements.overlayTitle, "VAULT OPERATIONS PAUSED");
+    setHudText(
+      hudElements.overlayDetail,
+      `Level 0${gameState.currentLevel} · Integrity ${gameState.integrity}% · Press P to resume or R to restart.`
+    );
+    setHudText(hudElements.overlayScore, `SCORE ${gameState.score.toLocaleString("en-US")}`);
+    setHudText(hudElements.overlayPrimary, "RESUME (P)");
+    setHudText(hudElements.overlaySecondary, "RESTART LEVEL (R)");
+    hudElements.overlaySecondary.hidden = false;
+    return;
+  }
+
+  overlay.hidden = true;
+  delete overlay.dataset.mode;
+}
+
+function togglePause() {
+  if (gameState.failed || gameState.victory) {
+    return;
+  }
+  gameState.paused = !gameState.paused;
+  gameState.keys.clear();
+  gameState.jumpQueued = false;
+  gameState.launchQueued = false;
+  if (!gameState.paused) {
+    gameState.lastFrameTime = 0;
+  }
+  playSoundEffect("click");
+  if (hudElements.btnPause) {
+    hudElements.btnPause.setAttribute("aria-pressed", String(gameState.paused));
+    setHudText(hudElements.btnPause, gameState.paused ? "RESUME (P)" : "PAUSE (P)");
+  }
+  updateOverlayUi();
+}
+
+function toggleMute() {
+  gameState.muted = !gameState.muted;
+  if (hudElements.btnMute) {
+    hudElements.btnMute.setAttribute("aria-pressed", String(gameState.muted));
+    setHudText(hudElements.btnMute, gameState.muted ? "SFX OFF (M)" : "SFX ON (M)");
+  }
+  if (!gameState.muted) {
+    playSoundEffect("click");
+  }
+}
+
+function triggerFailure(reason) {
+  if (gameState.failed || gameState.victory) {
+    return;
+  }
+  gameState.failed = true;
+  gameState.paused = false;
+  gameState.failureReason = reason;
+  gameState.keys.clear();
+  playSoundEffect("fail");
+  showStatus(`SYSTEM FAILURE - ${reason}`);
+  updateOverlayUi();
+}
+
+function triggerVictory() {
+  if (gameState.victory) {
+    return;
+  }
+  gameState.victory = true;
+  gameState.paused = false;
+  gameState.keys.clear();
+  playSoundEffect("victory");
+  updateOverlayUi();
+}
 
 function getPlatforms() {
   if (gameState.currentLevel === 4) {
@@ -1083,6 +1354,9 @@ function updateLevel3Sync() {
         node.patternTag = "stabilized";
       }
       gameState.fractureScheduler.activePattern = "CRYO SEALED";
+      addScore(1500, gameState.width * 0.5, gameState.height * 0.25, "+1500 LEVEL 03");
+      playSoundEffect("levelComplete");
+      triggerScreenShake(4, 0.3);
       showStatus("LEVEL 03 COMPLETE - LEVEL 04 UNLOCKED");
     }
   } else {
@@ -1099,24 +1373,51 @@ function registerLevel4LaneSync(arrayIndex) {
   const systems = gameState.progress.level4Systems;
   systems[arrayIndex] = true;
   const activeSystems = systems.filter(Boolean).length;
-  if (gameState.progress.level4QuadLocked) {
-    showStatus("QUAD LOCK SECURED - BOOST CHUTES TO 420 / MIN");
+  if (gameState.level4Complete) {
+    showStatus("EXTREME VAULT LOCKED IN HARMONIC EQUILIBRIUM");
     return;
   }
-  if (activeSystems === 4) {
+  const { chuteThroughputs, balancePercent } = getLevel2OutputMetrics();
+  const chutesReady = chuteThroughputs.every((rate) => rate >= LEVEL_4_CHUTE_TARGET) &&
+    balancePercent <= LEVEL_4_BALANCE_TOLERANCE * 100;
+  if (activeSystems === 4 && chutesReady) {
     if (gameState.progress.level4QuadLockStartedAt === 0) {
       gameState.progress.level4QuadLockStartedAt = gameState.elapsedTime;
     }
-    showStatus("ALL 4 ARRAYS SYNCED - HOLD QUAD-LOCK FOR 2.5S");
+    showStatus("ALL SYSTEMS READY - HOLD SIMULTANEOUS LOCK 2.5S");
     return;
   }
+  if (activeSystems === 4) {
+    showStatus("4 ARRAYS ACTIVE - BALANCE CHUTES TO 420 / MIN");
+    return;
+  }
+  const pairedChute = arrayIndex < 2 ? "CHUTE A" : "CHUTE B";
   showStatus(
-    `ARRAY ${String.fromCharCode(65 + arrayIndex)} GEAR SYSTEM FROZEN - ${activeSystems} / 4 ARRAYS SYNCED`
+    `ARRAY ${String.fromCharCode(65 + arrayIndex)} PUMPING ${pairedChute} - ${activeSystems} / 4 ARRAYS SYNCED`
   );
 }
 
+function updateLevel4GearPumps(deltaTime) {
+  if (gameState.currentLevel !== 4 || gameState.level4Complete) {
+    return;
+  }
+
+  for (let index = 0; index < gameState.stroboscopes.length; index += 1) {
+    if (gameState.stroboscopes[index].activeUntil <= gameState.elapsedTime) {
+      gameState.gearPumpAccumulators[index] = 0;
+      continue;
+    }
+    gameState.gearPumpAccumulators[index] += LEVEL_4_GEAR_PUMP_RATE * deltaTime;
+    const wholeUnits = Math.floor(gameState.gearPumpAccumulators[index]);
+    if (wholeUnits >= 1) {
+      gameState.gearPumpAccumulators[index] -= wholeUnits;
+      recordSupply(wholeUnits, index < 2 ? 0 : 1);
+    }
+  }
+}
+
 function updateLevel4Sync() {
-  if (gameState.currentLevel !== 4 || gameState.progress.level4QuadLocked) {
+  if (gameState.currentLevel !== 4 || gameState.level4Complete) {
     return;
   }
 
@@ -1130,13 +1431,33 @@ function updateLevel4Sync() {
     systems[index] = isActive;
   }
 
-  if (systems.every(Boolean)) {
+  const allArraysActive = systems.every(Boolean);
+  const { chuteThroughputs, balancePercent } = getLevel2OutputMetrics();
+  const bothChutesAtTarget = chuteThroughputs.every(
+    (throughput) => throughput >= LEVEL_4_CHUTE_TARGET
+  );
+  const balanceReady = bothChutesAtTarget && balancePercent <= LEVEL_4_BALANCE_TOLERANCE * 100;
+
+  if (allArraysActive && balanceReady) {
     if (gameState.progress.level4QuadLockStartedAt === 0) {
       gameState.progress.level4QuadLockStartedAt = gameState.elapsedTime;
     } else if (
       gameState.elapsedTime - gameState.progress.level4QuadLockStartedAt >= LEVEL_4_QUAD_LOCK_DURATION
     ) {
+      const completionTime = gameState.elapsedTime;
+      const grade = balancePercent <= 1 && completionTime <= 150
+        ? "APEX"
+        : balancePercent <= 2 && completionTime <= 260
+          ? "ELITE"
+          : "EXTREME";
       gameState.progress.level4QuadLocked = true;
+      gameState.level4Complete = true;
+      gameState.level4Performance = {
+        grade,
+        completionTime,
+        chuteThroughputs,
+        balancePercent
+      };
       for (const array of gameState.stroboscopes) {
         array.activeUntil = Number.POSITIVE_INFINITY;
       }
@@ -1145,54 +1466,27 @@ function updateLevel4Sync() {
         gear.frozenUntil = Number.POSITIVE_INFINITY;
         gear.synchronizedUntil = Number.POSITIVE_INFINITY;
       }
-      showStatus("QUAD-ARRAY LOCK COMPLETE - BALANCE CHUTES TO 420 / MIN");
+      for (const node of getLevel3FractureNodes()) {
+        node.stabilizedUntil = Number.POSITIVE_INFINITY;
+        node.state = "stabilized";
+        node.stateEndsAt = Number.POSITIVE_INFINITY;
+        node.patternTag = "stabilized";
+      }
+      gameState.fractureScheduler.activePattern = "CRYO SEALED";
+      const timeBonus = Math.max(0, Math.round((300 - completionTime) * 5));
+      addScore(2500 + timeBonus, gameState.width * 0.5, gameState.height * 0.25, `+${2500 + timeBonus} VICTORY!`);
+      triggerScreenShake(5, 0.35);
+      showStatus(`LEVEL 04 COMPLETE - ${grade} FLOW - EXTREME VAULT MASTERED`);
+      triggerVictory();
     }
-  } else if (gameState.progress.level4QuadLockStartedAt > 0 || dropped) {
-    gameState.progress.level4QuadLockStartedAt = 0;
-    if (dropped) {
+  } else {
+    if (gameState.progress.level4QuadLockStartedAt > 0) {
+      gameState.progress.level4QuadLockStartedAt = 0;
+      showStatus(dropped ? "ARRAY DRIFT - SIMULTANEOUS HOLD RESET" : "CHUTE BALANCE DRIFT - HOLD RESET");
+    } else if (dropped) {
       showStatus("ARRAY DRIFT DETECTED - RE-SYNC EXPIRED BANK");
     }
   }
-}
-
-function updateLevel4Completion() {
-  if (
-    gameState.currentLevel !== 4 ||
-    gameState.level4Complete ||
-    !gameState.progress.level4QuadLocked
-  ) {
-    return;
-  }
-
-  const { chuteThroughputs, balancePercent } = getLevel2OutputMetrics();
-  const bothChutesAtTarget = chuteThroughputs.every(
-    (throughput) => throughput >= LEVEL_4_CHUTE_TARGET
-  );
-  if (!bothChutesAtTarget || balancePercent > LEVEL_4_BALANCE_TOLERANCE * 100) {
-    return;
-  }
-
-  const completionTime = gameState.elapsedTime;
-  const grade = balancePercent <= 1 && completionTime <= 150
-    ? "APEX"
-    : balancePercent <= 2 && completionTime <= 260
-      ? "ELITE"
-      : "EXTREME";
-  gameState.level4Complete = true;
-  gameState.level4Performance = {
-    grade,
-    completionTime,
-    chuteThroughputs,
-    balancePercent
-  };
-  for (const node of getLevel3FractureNodes()) {
-    node.stabilizedUntil = Number.POSITIVE_INFINITY;
-    node.state = "stabilized";
-    node.stateEndsAt = Number.POSITIVE_INFINITY;
-    node.patternTag = "stabilized";
-  }
-  gameState.fractureScheduler.activePattern = "CRYO SEALED";
-  showStatus(`LEVEL 04 COMPLETE - ${grade} FLOW - EXTREME VAULT MASTERED`);
 }
 
 function updateLevel2Sequence() {
@@ -1235,7 +1529,7 @@ function activateStroboscope(disc) {
     ? LEVEL_4_ACTIVE_DURATION
     : gameState.currentLevel === 3 ? LEVEL_3_ACTIVE_DURATION : 8;
   const keepLocked = (gameState.currentLevel === 3 && gameState.level3Complete) ||
-    (gameState.currentLevel === 4 && gameState.progress.level4QuadLocked);
+    (gameState.currentLevel === 4 && gameState.level4Complete);
   array.aligned = false;
   array.activeUntil = keepLocked
     ? Number.POSITIVE_INFINITY
@@ -1251,14 +1545,36 @@ function activateStroboscope(disc) {
         gameState.levelComplete = true;
         gameState.level2Unlocked = true;
         gameState.fractureCycleStartedAt = gameState.elapsedTime + 10;
+        addScore(500, target.x, target.y - 24, "+500 LEVEL 01");
+        playSoundEffect("levelComplete");
         showStatus("LEVEL 01 COMPLETE - LEVEL 02 UNLOCKED");
       } else {
+        addScore(150, target.x, target.y - 24, "+150 SYNC");
+        playSoundEffect("freeze");
         showStatus("SYNC LOCKED - FREEZE WAVE");
       }
     } else {
       showStatus("REQUIRED GEARS NOT FROZEN - RETRY SYNC");
     }
   } else if (requiredGearsFrozen) {
+    const baseSyncPoints = 150 + gameState.currentLevel * 75;
+    let precisionBonus = 0;
+    if (gameState.currentLevel >= 3) {
+      const zone = getShutterAlignmentZones()[arrayIndex];
+      if (zone && Math.abs(disc.originX - zone.x) <= zone.tolerance * 0.45) {
+        precisionBonus = 100;
+      }
+      adjustIntegrity(10);
+    }
+    const totalPoints = baseSyncPoints + precisionBonus;
+    addScore(
+      totalPoints,
+      target.x,
+      target.y - 24,
+      precisionBonus > 0 ? `+${totalPoints} EXACT!` : `+${totalPoints} SYNC`
+    );
+    playSoundEffect("freeze");
+    triggerScreenShake(2.5, 0.16);
     if (gameState.currentLevel === 2) {
       registerLevel2LaneSync(arrayIndex);
     } else if (gameState.currentLevel === 3) {
@@ -1272,7 +1588,10 @@ function activateStroboscope(disc) {
     showStatus("LANE GEARS NOT FROZEN - RETRY SYNC");
   }
 
-  recordSupply(gameState.currentLevel === 4 ? 170 : 158);
+  recordSupply(
+    gameState.currentLevel === 4 ? 140 : 158,
+    gameState.currentLevel === 4 ? (arrayIndex < 2 ? 0 : 1) : undefined
+  );
   gameState.freezeCount += 1;
   gameState.freezeEffect = {
     startedAt: gameState.elapsedTime,
@@ -1395,13 +1714,30 @@ function setHudStatus(element, label, state) {
   }
 }
 
-function recordSupply(amount) {
+function recordSupply(amount, preferredChute) {
   if (!Number.isFinite(amount) || amount <= 0) {
     throw new RangeError("Supply amount must be a positive number.");
   }
 
   const throughput = getChuteThroughputs();
-  const chuteAmounts = allocateSupply(amount, throughput);
+  let chuteAmounts;
+  if (preferredChute === 0 || preferredChute === 1) {
+    if (amount <= 2) {
+      chuteAmounts = preferredChute === 0 ? [amount, 0] : [0, amount];
+    } else {
+      const pairedAmount = Math.round(amount * 0.55);
+      const balancedAmounts = allocateSupply(amount - pairedAmount, [
+        throughput[0] + (preferredChute === 0 ? pairedAmount : 0),
+        throughput[1] + (preferredChute === 1 ? pairedAmount : 0)
+      ]);
+      chuteAmounts = [
+        balancedAmounts[0] + (preferredChute === 0 ? pairedAmount : 0),
+        balancedAmounts[1] + (preferredChute === 1 ? pairedAmount : 0)
+      ];
+    }
+  } else {
+    chuteAmounts = allocateSupply(amount, throughput);
+  }
   gameState.frostValue += amount;
   gameState.supplyEvents.push({ time: gameState.elapsedTime, amount, chuteAmounts });
   gameState.supplyEvents = gameState.supplyEvents.filter(
@@ -1526,6 +1862,10 @@ function updateLevel2Completion() {
     chuteThroughputs,
     balancePercent
   };
+  const gradeBonus = grade === "PERFECT" ? 400 : grade === "EXCELLENT" ? 250 : 100;
+  addScore(1000 + gradeBonus, gameState.width * 0.5, gameState.height * 0.25, `+${1000 + gradeBonus} LEVEL 02`);
+  playSoundEffect("levelComplete");
+  triggerScreenShake(3.5, 0.25);
   hudElements.completionTitle.textContent = "LEVEL 02 COMPLETE";
   hudElements.completionDetail.textContent =
     `${grade} FLOW · A ${chuteThroughputs[0]} / B ${chuteThroughputs[1]} · ` +
@@ -1812,7 +2152,8 @@ function updateLevel4Hud() {
   const chuteBReady = chuteThroughputs[1] >= LEVEL_4_CHUTE_TARGET;
   const bothChutesReady = chuteAReady && chuteBReady;
   const balanceReady = bothChutesReady && balancePercent <= LEVEL_4_BALANCE_TOLERANCE * 100;
-  const completedObjectives = Number(quadLocked) + Number(chuteAReady) + Number(chuteBReady) + Number(balanceReady);
+  const simultaneousReady = activeSystems === 4 && balanceReady;
+  const completedObjectives = Number(activeSystems === 4) + Number(chuteAReady) + Number(chuteBReady) + Number(balanceReady);
   const fractures = getFrostFractures();
   const dangerCount = fractures.filter((fracture) => fracture.state === "danger").length;
   const warningCount = fractures.filter((fracture) => fracture.state === "warning").length;
@@ -1831,26 +2172,26 @@ function updateLevel4Hud() {
       : arrayStates.some((array) => array.state === "warning") ? "warning" : "idle";
   const tutorialStep = gameState.level4Complete
     ? "LEVEL 04 COMPLETE"
-    : quadLocked
-      ? "DRIVE CHUTES TO 420 / MIN"
+    : simultaneousReady
+      ? `SIMULTANEOUS HOLD ${quadLockElapsed.toFixed(1)} / ${LEVEL_4_QUAD_LOCK_DURATION.toFixed(1)}S`
       : activeSystems === 4
-        ? `QUAD-LOCK ${quadLockElapsed.toFixed(1)} / ${LEVEL_4_QUAD_LOCK_DURATION.toFixed(1)}S`
+        ? "BALANCE CHUTES TO 420 / MIN"
         : alignedCount < 4
           ? "CROSS-ALIGN 4 DISCS"
-          : "FIRE RESTRICTED CADENCE";
+          : "SYNC ALL 4 & PUMP CHUTES";
   const instructions = gameState.statusUntil > gameState.elapsedTime
     ? gameState.statusMessage
     : gameState.level4Complete
       ? `Extreme Vault mastered with ${gameState.level4Performance.grade} flow. All four gear systems and distribution chutes are locked.`
-      : quadLocked
-        ? `Quad-lock secured. Keep firing arrays or crossing safe fractures until both chutes hit ${LEVEL_4_CHUTE_TARGET}/min within 3%.`
+      : simultaneousReady
+        ? "All arrays active and both chutes balanced at target! Hold steady for 2.5 seconds."
         : activeSystems === 4
-          ? "All four arrays synced. Hold simultaneous lock for 2.5 seconds."
-          : "Cross-position inner discs (B→POS B, C→POS C) and outer discs (A, D), then fire during tight 5-beat sync cues.";
+          ? `All 4 arrays active. Pump & balance Chute A (Arrays A/B) and Chute B (Arrays C/D) to ${LEVEL_4_CHUTE_TARGET}/min within 4%.`
+          : "Simultaneous management: A/B pump Chute A, C/D pump Chute B. Cross-align discs, dodge cryo vents & fractures, and sync all 4 together.";
 
   setHudStatus(
     hudElements.gearState,
-    quadLocked ? "ALL 4 SYSTEMS FROZEN" : `${activeSystems} / 4 SYSTEMS SYNCED`,
+    quadLocked ? "ALL 4 SYSTEMS FROZEN" : `${activeSystems} / 4 SYSTEMS PUMPING`,
     gearState
   );
   setHudText(
@@ -1859,8 +2200,8 @@ function updateLevel4Hud() {
   );
   setHudStatus(
     hudElements.arrayState,
-    activeSystems === 4 && !quadLocked
-      ? `QUAD-LOCK ${quadLockElapsed.toFixed(1)} / 2.5S`
+    simultaneousReady && !quadLocked
+      ? `HOLD ${quadLockElapsed.toFixed(1)} / 2.5S`
       : `${activeSystems} / 4 ARRAYS SYNCED`,
     arrayState
   );
@@ -1869,7 +2210,7 @@ function updateLevel4Hud() {
     `ALIGNED ${alignedCount} / 4 · CADENCE ${masterBeatLabel}`
   );
   setHudText(hudElements.levelHeading, "LEVEL 04 · EXTREME VAULT");
-  hudElements.progress.setAttribute("aria-label", "Level 04 extreme vault objectives");
+  hudElements.progress.setAttribute("aria-label", "Level 04 simultaneous system objectives");
   if (hudElements.progress.max !== 4) {
     hudElements.progress.max = 4;
   }
@@ -1880,11 +2221,11 @@ function updateLevel4Hud() {
   setHudStatus(
     hudElements.tutorialStep,
     tutorialStep,
-    gameState.level4Complete || quadLocked ? "active" : "warning"
+    gameState.level4Complete || simultaneousReady ? "active" : "warning"
   );
   setHudText(
     hudElements.alignmentProgress,
-    `QUAD LOCK ${Number(quadLocked)} / 1 · POS ${alignedCount} / 4`
+    `ARRAYS ${activeSystems} / 4 · POS ${alignedCount} / 4`
   );
   setHudText(
     hudElements.freezeProgress,
@@ -1897,8 +2238,8 @@ function updateLevel4Hud() {
   setHudText(
     hudElements.distributionStatus,
     bothChutesReady
-      ? `EXTREME BALANCE Δ ${balancePercent.toFixed(1)}% · LIMIT ≤3.0% · ${balanceReady ? "PASSED" : "REQUIRED"}`
-      : `EXTREME TARGET · ${LEVEL_4_CHUTE_TARGET} / MIN EACH · LIMIT ≤3.0%`
+      ? `SIMULTANEOUS BALANCE Δ ${balancePercent.toFixed(1)}% · LIMIT ≤4.0% · ${balanceReady ? "PASSED" : "REQUIRED"}`
+      : `A/B → CHUTE A · C/D → CHUTE B · TARGET ${LEVEL_4_CHUTE_TARGET}/MIN · LIMIT ≤4.0%`
   );
   setHudStatus(
     hudElements.fractureState,
@@ -1961,6 +2302,15 @@ function updateHud() {
 
   setHudStatus(hudElements.playerState, playerState.label, playerState.state);
   setHudText(hudElements.playerDetail, `POSITION ${position}% · FACING ${facing}`);
+  if (hudElements.headerScore) {
+    setHudText(hudElements.headerScore, `SCORE ${gameState.score.toLocaleString("en-US")}`);
+  }
+  if (hudElements.headerIntegrity) {
+    setHudText(hudElements.headerIntegrity, `INTEGRITY ${gameState.integrity}%`);
+    hudElements.headerIntegrity.dataset.state = gameState.integrity <= 30
+      ? "danger"
+      : gameState.integrity <= 60 ? "warning" : "active";
+  }
   updateOutputHud();
   if (gameState.currentLevel === 2) {
     updateLevel2Hud();
@@ -2116,6 +2466,7 @@ function launchNearestDisc() {
   nearestDisc.flightTime = 0;
   nearestDisc.velocityX = deltaX / distance * SHUTTER_LAUNCH_SPEED;
   nearestDisc.velocityY = deltaY / distance * SHUTTER_LAUNCH_SPEED;
+  playSoundEffect("launch");
   showStatus(`DISC LAUNCHED - ${gameState.stroboscopes[targetIndex].side.toUpperCase()} ARRAY`);
 }
 
@@ -2149,6 +2500,8 @@ function updateDiscs(deltaTime) {
           } else {
             array.aligned = false;
             disc.state = "returning";
+            addScore(-25, target.x, target.y - 20, "-25 MISS");
+            playSoundEffect("miss");
             showStatus(`MISSED ${array.side.toUpperCase()} SYNC WINDOW - RETRY`);
           }
         } else {
@@ -2176,6 +2529,8 @@ function updateDiscs(deltaTime) {
       } else if (gameState.currentLevel >= 2) {
         array.aligned = false;
         disc.state = "returning";
+        addScore(-25, target.x, target.y - 20, "-25 MISS");
+        playSoundEffect("miss");
         showStatus(`MISSED ${array.side.toUpperCase()} SYNC WINDOW - RETRY`);
       }
     } else if (disc.state === "returning") {
@@ -2378,6 +2733,10 @@ function update(deltaTime) {
           if (gameState.elapsedTime - gameState.fractureScheduler.lastBreachAt > 0.6) {
             gameState.fractureScheduler.breachCount += 1;
             gameState.fractureScheduler.lastBreachAt = gameState.elapsedTime;
+            addScore(-40, fracture.centerX, fracture.y - 14, "-40 BREACH");
+            playSoundEffect("fracture");
+            triggerScreenShake(4.5, 0.28);
+            adjustIntegrity(-25, "FROST FRACTURE BREACH");
           }
           if (gameState.statusUntil <= gameState.elapsedTime) {
             showStatus("FROST FRACTURE BREACH - PLATFORM UNSAFE");
@@ -2390,6 +2749,33 @@ function update(deltaTime) {
         player.grounded = true;
         break;
       }
+    }
+  }
+
+  for (const vent of getCryoVents()) {
+    if (vent.state !== "active") {
+      continue;
+    }
+    const playerCenterX = player.x + player.width / 2;
+    const overlapsX = Math.abs(playerCenterX - vent.x) < vent.width * 0.58;
+    const overlapsY = player.y + player.height > vent.floorY - vent.height &&
+      player.y < vent.floorY + 2;
+    if (overlapsX && overlapsY && gameState.elapsedTime - gameState.lastVentHitAt > 0.55) {
+      gameState.lastVentHitAt = gameState.elapsedTime;
+      const knockDir = playerCenterX >= vent.x ? 1 : -1;
+      player.velocityY = -310;
+      player.velocityX = knockDir * 210;
+      player.grounded = false;
+      gameState.fractureImpact = {
+        x: vent.x,
+        y: vent.floorY - 18,
+        activeUntil: gameState.elapsedTime + 0.65
+      };
+      addScore(-40, vent.x, vent.floorY - 40, "-40 VENT SURGE");
+      playSoundEffect("fracture");
+      triggerScreenShake(4, 0.24);
+      adjustIntegrity(-20, "CRYO VENT OVERLOAD");
+      showStatus("CRYO VENT SURGE - JUMP OR ROUTE CATWALKS");
     }
   }
 
@@ -2422,7 +2808,11 @@ function update(deltaTime) {
       if (isOnPlatform && crossedFracture && node && gameState.elapsedTime - node.lastCrossedAt > 3) {
         node.lastCrossedAt = gameState.elapsedTime;
         gameState.fractureScheduler.safeCrossings += 1;
-        recordSupply(crossingReward);
+        recordSupply(
+          crossingReward,
+          gameState.currentLevel === 4 ? (fracture.platformIndex < 3 ? 0 : 1) : undefined
+        );
+        addScore(75, fracture.centerX, fracture.y - 16, "+75 SAFE");
         if (gameState.statusUntil <= gameState.elapsedTime) {
           showStatus(`SAFE NAVIGATION - +${crossingReward} CRYO SUPPLY`);
         }
@@ -2450,6 +2840,8 @@ function update(deltaTime) {
       const isOnPlatform = Math.abs(player.y + player.height - platform.y) < 1;
       if (crossedFracture && isOnPlatform) {
         gameState.progress.safeCrossing = true;
+        addScore(250, fracture.centerX, fracture.y - 16, "+250 CROSSING");
+        playSoundEffect("freeze");
         showStatus("SAFE CROSSING - FRACTURE DRILL COMPLETE");
       }
     }
@@ -2467,9 +2859,12 @@ function update(deltaTime) {
   updateLevel2Sequence();
   updateLevel2Completion();
   updateLevel3Sync();
+  updateLevel4GearPumps(deltaTime);
   updateLevel4Sync();
-  updateLevel4Completion();
   updateLevel3Fractures();
+  gameState.floatingPopups = gameState.floatingPopups.filter(
+    (popup) => popup.until > gameState.elapsedTime
+  );
   updateHud();
 }
 
@@ -3224,6 +3619,142 @@ function drawFreezeEffect() {
     context.fillStyle = `rgba(214, 255, 255, ${0.45 * remaining})`;
     context.fillRect(x, y, 2, 2);
   }
+
+  const burstAlpha = Math.max(0, 1 - age / 0.9);
+  if (burstAlpha > 0) {
+    context.save();
+    context.translate(effect.x, effect.y);
+    context.rotate(age * 2.6);
+    context.strokeStyle = `rgba(210, 255, 255, ${burstAlpha * 0.85})`;
+    context.lineWidth = 1.6;
+    const armRadius = 18 + (1 - burstAlpha) * 26;
+    for (let arm = 0; arm < 6; arm += 1) {
+      const armAngle = arm * Math.PI / 3;
+      context.beginPath();
+      context.moveTo(0, 0);
+      context.lineTo(Math.cos(armAngle) * armRadius, Math.sin(armAngle) * armRadius);
+      context.stroke();
+    }
+    context.restore();
+  }
+  context.restore();
+}
+
+function drawCryoVents() {
+  const vents = getCryoVents();
+  if (vents.length === 0) {
+    return;
+  }
+
+  for (const vent of vents) {
+    const isWarning = vent.state === "warning";
+    const isActive = vent.state === "active";
+    const color = isActive ? "#ff6b8a" : isWarning ? "#ffd278" : "#4b7b8f";
+
+    context.save();
+    context.fillStyle = isActive
+      ? "rgba(255, 99, 130, 0.35)"
+      : isWarning
+        ? `rgba(255, 210, 120, ${0.18 + vent.pulse * 0.22})`
+        : "rgba(18, 52, 69, 0.7)";
+    context.fillRect(vent.left, vent.floorY - 3, vent.width, 6);
+    context.strokeStyle = color;
+    context.lineWidth = 1.5;
+    context.strokeRect(vent.left, vent.floorY - 3, vent.width, 6);
+
+    if (isWarning) {
+      for (let wisp = 0; wisp < 3; wisp += 1) {
+        const progress = (gameState.elapsedTime * 2.2 + wisp * 0.33) % 1;
+        const wx = vent.left + vent.width * (0.2 + wisp * 0.3);
+        const wy = vent.floorY - 4 - progress * 24;
+        context.fillStyle = `rgba(255, 210, 120, ${(1 - progress) * 0.7})`;
+        context.fillRect(wx - 1.5, wy, 3, 4);
+      }
+      context.fillStyle = "#ffd278";
+      context.font = "700 6px system-ui, sans-serif";
+      context.textAlign = "center";
+      context.fillText("VENT WARN", vent.x, vent.floorY + 13);
+    } else if (isActive) {
+      const plumeGradient = context.createLinearGradient(0, vent.floorY, 0, vent.floorY - vent.height);
+      plumeGradient.addColorStop(0, "rgba(255, 108, 142, 0.68)");
+      plumeGradient.addColorStop(0.5, "rgba(130, 240, 255, 0.36)");
+      plumeGradient.addColorStop(1, "rgba(130, 240, 255, 0)");
+      context.fillStyle = plumeGradient;
+      context.fillRect(vent.left + 2, vent.floorY - vent.height, vent.width - 4, vent.height);
+
+      for (let jet = 0; jet < 6; jet += 1) {
+        const progress = (gameState.elapsedTime * 3.8 + jet * 0.17) % 1;
+        const jx = vent.left + 4 + ((jet * 7) % Math.max(4, vent.width - 8));
+        const jy = vent.floorY - progress * vent.height;
+        context.fillStyle = `rgba(224, 252, 255, ${(1 - progress) * 0.85})`;
+        context.fillRect(jx, jy, 2, 6);
+      }
+      context.fillStyle = "#ff8297";
+      context.font = "700 6px system-ui, sans-serif";
+      context.textAlign = "center";
+      context.fillText("SURGE", vent.x, vent.floorY + 13);
+    } else {
+      context.fillStyle = "#6c97a7";
+      context.font = "600 6px system-ui, sans-serif";
+      context.textAlign = "center";
+      context.fillText("VENT", vent.x, vent.floorY + 13);
+    }
+    context.restore();
+  }
+}
+
+function drawFloatingPopups() {
+  for (const popup of gameState.floatingPopups) {
+    const duration = Math.max(0.01, popup.until - popup.startedAt);
+    const progress = Math.max(0, Math.min(1, (gameState.elapsedTime - popup.startedAt) / duration));
+    const alpha = 1 - progress;
+    const y = popup.y - progress * 26;
+
+    context.save();
+    context.globalAlpha = alpha;
+    context.fillStyle = popup.color;
+    context.shadowColor = "rgba(4, 15, 24, 0.9)";
+    context.shadowBlur = 6;
+    context.font = "700 10px system-ui, sans-serif";
+    context.textAlign = "center";
+    context.fillText(popup.text, popup.x, y);
+    context.restore();
+  }
+}
+
+function drawLevelTransition() {
+  const transition = gameState.transition;
+  if (!transition || transition.until <= gameState.elapsedTime) {
+    return;
+  }
+
+  const duration = Math.max(0.01, transition.until - transition.startedAt);
+  const progress = Math.max(0, Math.min(1, (gameState.elapsedTime - transition.startedAt) / duration));
+  const alpha = progress < 0.25 ? progress / 0.25 : 1 - (progress - 0.25) / 0.75;
+  const { width, height } = gameState;
+
+  context.save();
+  context.globalAlpha = Math.max(0, Math.min(1, alpha));
+  context.fillStyle = "rgba(5, 19, 30, 0.78)";
+  context.fillRect(0, height * 0.37, width, height * 0.24);
+  context.strokeStyle = "rgba(112, 244, 227, 0.75)";
+  context.lineWidth = 1.5;
+  context.beginPath();
+  context.moveTo(0, height * 0.37);
+  context.lineTo(width, height * 0.37);
+  context.moveTo(0, height * 0.61);
+  context.lineTo(width, height * 0.61);
+  context.stroke();
+
+  context.textAlign = "center";
+  context.fillStyle = "#d9fcff";
+  context.font = "700 18px system-ui, sans-serif";
+  context.letterSpacing = "2px";
+  context.fillText(transition.label, width / 2, height * 0.48);
+  context.fillStyle = "#70f4e3";
+  context.font = "600 10px system-ui, sans-serif";
+  context.letterSpacing = "1.2px";
+  context.fillText(transition.sublabel, width / 2, height * 0.55);
   context.restore();
 }
 
@@ -3505,6 +4036,15 @@ function render() {
   const { width, height } = gameState;
   context.clearRect(0, 0, width, height);
 
+  context.save();
+  if (gameState.screenShake.until > gameState.elapsedTime) {
+    const remaining = (gameState.screenShake.until - gameState.elapsedTime) / 0.3;
+    const magnitude = gameState.screenShake.intensity * Math.min(1, remaining);
+    const shakeX = (Math.random() * 2 - 1) * magnitude;
+    const shakeY = (Math.random() * 2 - 1) * magnitude;
+    context.translate(shakeX, shakeY);
+  }
+
   const background = context.createLinearGradient(0, 0, width, height);
   background.addColorStop(0, "#17394c");
   background.addColorStop(0.38, "#102b3d");
@@ -3655,7 +4195,31 @@ function render() {
   }
   context.stroke();
   drawOutputChutes();
+  drawCryoVents();
   drawShutterAlignmentZones();
+
+  if (gameState.currentLevel === 4) {
+    const leftActive = gameState.stroboscopes.slice(0, 2).some((a) => a.activeUntil > gameState.elapsedTime);
+    const rightActive = gameState.stroboscopes.slice(2, 4).some((a) => a.activeUntil > gameState.elapsedTime);
+    if (leftActive || rightActive) {
+      context.save();
+      context.strokeStyle = "rgba(125, 255, 231, 0.72)";
+      context.lineWidth = 2.5;
+      if (leftActive) {
+        context.beginPath();
+        context.moveTo(wallInset + 8, pipeY);
+        context.lineTo(wallInset + 8, height * 0.77);
+        context.stroke();
+      }
+      if (rightActive) {
+        context.beginPath();
+        context.moveTo(width - wallInset - 8, pipeY);
+        context.lineTo(width - wallInset - 8, height * 0.77);
+        context.stroke();
+      }
+      context.restore();
+    }
+  }
 
   for (const gear of gameState.gears) {
     drawGear(gear);
@@ -3672,10 +4236,20 @@ function render() {
   drawPlayer();
   drawFractureImpact();
   drawFreezeEffect();
+  drawFloatingPopups();
+  drawLevelTransition();
+  context.restore();
 }
 
 function gameLoop(timestamp) {
   if (!gameState.running) {
+    return;
+  }
+
+  if (gameState.paused || gameState.failed || gameState.victory) {
+    gameState.lastFrameTime = timestamp;
+    render();
+    window.requestAnimationFrame(gameLoop);
     return;
   }
 
@@ -3707,22 +4281,106 @@ function createShutterDisc(xRatio, angle, homeIndex) {
   };
 }
 
-function enterLevel2() {
-  if (!gameState.level2Unlocked || gameState.currentLevel !== 1) {
-    return;
-  }
-
-  gameState.currentLevel = 2;
-  gameState.level2Complete = false;
-  gameState.level3Unlocked = false;
-  gameState.level2Performance = null;
+function resetSharedLevelState() {
+  gameState.paused = false;
+  gameState.failed = false;
+  gameState.victory = false;
+  gameState.failureReason = "";
+  gameState.integrity = 100;
   gameState.elapsedTime = 0;
   gameState.lastFrameTime = 0;
   gameState.supplyEvents = [];
   gameState.nextChuteForRemainder = 0;
+  gameState.floatingPopups = [];
+  gameState.screenShake = { intensity: 0, until: 0 };
+  gameState.gearPumpAccumulators = [0, 0, 0, 0];
+  gameState.lastVentHitAt = -10;
+  gameState.keys.clear();
+  gameState.jumpQueued = false;
+  gameState.launchQueued = false;
   for (const chute of gameState.outputChutes) {
     chute.flashUntil = 0;
   }
+  if (hudElements.btnPause) {
+    hudElements.btnPause.setAttribute("aria-pressed", "false");
+    setHudText(hudElements.btnPause, "PAUSE (P)");
+  }
+  updateOverlayUi();
+}
+
+function enterLevel1(resetScore = false) {
+  if (resetScore) {
+    gameState.score = 0;
+  }
+  gameState.levelStartScore = gameState.score;
+  gameState.currentLevel = 1;
+  gameState.levelComplete = false;
+  gameState.level2Unlocked = false;
+  gameState.level2Complete = false;
+  gameState.level3Unlocked = false;
+  gameState.level3Complete = false;
+  gameState.level4Unlocked = false;
+  gameState.level4Complete = false;
+  gameState.level2Performance = null;
+  gameState.level3Performance = null;
+  gameState.level4Performance = null;
+  resetSharedLevelState();
+  gameState.stroboscopes = [
+    { side: "right", activeUntil: 0, aligned: false }
+  ];
+  gameState.gears = createGears();
+  gameState.discs = [
+    createShutterDisc(0.3, 0.2)
+  ];
+  gameState.boardingGaps = [];
+  gameState.progress = {
+    aligned: false,
+    frozen: false,
+    safeCrossing: false,
+    level2Systems: [false, false],
+    level2Sequence: {
+      step: 0,
+      leftSyncedAt: 0,
+      dualLockStartedAt: 0
+    },
+    level3Systems: [false, false, false],
+    level3TriLockStartedAt: 0,
+    level4Systems: [false, false, false, false],
+    level4QuadLockStartedAt: 0,
+    level4QuadLocked: false
+  };
+  gameState.fractureCycleStartedAt = null;
+  gameState.fractureNodes = [];
+  gameState.player.x = gameState.width * 0.16;
+  gameState.player.y = getFloorY() - gameState.player.height;
+  gameState.player.velocityX = 0;
+  gameState.player.velocityY = 0;
+  gameState.player.grounded = true;
+  gameState.player.facing = 1;
+  gameState.player.walkTime = 0;
+  gameState.statusMessage = "";
+  gameState.statusUntil = 0;
+  gameState.freezeEffect.activeUntil = 0;
+  hudElements.headerBay.textContent = "TRAINING BAY · SYSTEMS ONLINE";
+  hudElements.headerLevel.textContent = "LEVEL 01 / TUTORIAL ROOM";
+  canvas.setAttribute("aria-label", "Level 01 cryogenic tutorial room with two supply output chutes");
+  document.title = "Level 01 Tutorial | Cryogenic Vault";
+  startLevelTransition("LEVEL 01", "TRAINING BAY · SHUTTER ALIGNMENT");
+  updateHud();
+  render();
+}
+
+function enterLevel2(bypassUnlock = false) {
+  if (!bypassUnlock && (!gameState.level2Unlocked || gameState.currentLevel !== 1)) {
+    return;
+  }
+
+  gameState.levelStartScore = gameState.score;
+  gameState.currentLevel = 2;
+  gameState.level2Complete = false;
+  gameState.level3Unlocked = false;
+  gameState.level2Performance = null;
+  resetSharedLevelState();
   gameState.stroboscopes = [
     { side: "left", activeUntil: 0, aligned: false },
     { side: "right", activeUntil: 0, aligned: false }
@@ -3741,7 +4399,12 @@ function enterLevel2() {
       step: 0,
       leftSyncedAt: 0,
       dualLockStartedAt: 0
-    }
+    },
+    level3Systems: [false, false, false],
+    level3TriLockStartedAt: 0,
+    level4Systems: [false, false, false, false],
+    level4QuadLockStartedAt: 0,
+    level4QuadLocked: false
   };
   gameState.fractureCycleStartedAt = null;
   gameState.fractureNodes = [];
@@ -3759,23 +4422,23 @@ function enterLevel2() {
   hudElements.headerLevel.textContent = "LEVEL 02 / SPLIT-LANE STORAGE";
   canvas.setAttribute("aria-label", "Level 02 split-lane cryogenic vault with two supply output chutes");
   document.title = "Level 02 Split-Lane Vault | Cryogenic Storage Vault";
+  playSoundEffect("click");
+  startLevelTransition("LEVEL 02", "SPLIT-LANE VAULT · DUAL CHUTE BALANCE");
   updateHud();
   render();
 }
 
-function enterLevel3() {
-  if (!gameState.level3Unlocked || gameState.currentLevel !== 2) {
+function enterLevel3(bypassUnlock = false) {
+  if (!bypassUnlock && (!gameState.level3Unlocked || gameState.currentLevel !== 2)) {
     return;
   }
 
+  gameState.levelStartScore = gameState.score;
   gameState.currentLevel = 3;
   gameState.level3Complete = false;
   gameState.level4Unlocked = false;
   gameState.level3Performance = null;
-  gameState.elapsedTime = 0;
-  gameState.lastFrameTime = 0;
-  gameState.supplyEvents = [];
-  gameState.nextChuteForRemainder = 0;
+  resetSharedLevelState();
   gameState.stroboscopes = [
     { side: "left", activeUntil: 0, aligned: false },
     { side: "center", activeUntil: 0, aligned: false },
@@ -3799,7 +4462,10 @@ function enterLevel3() {
       dualLockStartedAt: 0
     },
     level3Systems: [false, false, false],
-    level3TriLockStartedAt: 0
+    level3TriLockStartedAt: 0,
+    level4Systems: [false, false, false, false],
+    level4QuadLockStartedAt: 0,
+    level4QuadLocked: false
   };
   gameState.fractureCycleStartedAt = null;
   gameState.fractureNodes = createLevel3FractureNodes();
@@ -3826,29 +4492,26 @@ function enterLevel3() {
   gameState.statusMessage = "";
   gameState.statusUntil = 0;
   gameState.freezeEffect.activeUntil = 0;
-  for (const chute of gameState.outputChutes) {
-    chute.flashUntil = 0;
-  }
   hudElements.headerBay.textContent = "TRI-LANE VAULT · SYSTEMS ONLINE";
   hudElements.headerLevel.textContent = "LEVEL 03 / MULTI-LANE VAULT";
   canvas.setAttribute("aria-label", "Level 03 multi-lane cryogenic vault with three frost valve arrays");
   document.title = "Level 03 Multi-Lane Vault | Cryogenic Storage Vault";
+  playSoundEffect("click");
+  startLevelTransition("LEVEL 03", "MULTI-LANE VAULT · STROBOSCOPE CADENCE");
   updateHud();
   render();
 }
 
-function enterLevel4() {
-  if (!gameState.level4Unlocked || gameState.currentLevel !== 3) {
+function enterLevel4(bypassUnlock = false) {
+  if (!bypassUnlock && (!gameState.level4Unlocked || gameState.currentLevel !== 3)) {
     return;
   }
 
+  gameState.levelStartScore = gameState.score;
   gameState.currentLevel = 4;
   gameState.level4Complete = false;
   gameState.level4Performance = null;
-  gameState.elapsedTime = 0;
-  gameState.lastFrameTime = 0;
-  gameState.supplyEvents = [];
-  gameState.nextChuteForRemainder = 0;
+  resetSharedLevelState();
   gameState.stroboscopes = [
     { side: "left", activeUntil: 0, aligned: false },
     { side: "mid-left", activeUntil: 0, aligned: false },
@@ -3904,20 +4567,69 @@ function enterLevel4() {
   gameState.statusMessage = "";
   gameState.statusUntil = 0;
   gameState.freezeEffect.activeUntil = 0;
-  for (const chute of gameState.outputChutes) {
-    chute.flashUntil = 0;
-  }
   hudElements.headerBay.textContent = "EXTREME VAULT · HIGH-SPEED SYSTEMS ONLINE";
   hudElements.headerLevel.textContent = "LEVEL 04 / EXTREME VAULT";
   canvas.setAttribute("aria-label", "Level 04 extreme cryogenic vault with four stroboscope arrays and dual chutes");
   document.title = "Level 04 Extreme Vault | Cryogenic Storage Vault";
+  playSoundEffect("click");
+  startLevelTransition("LEVEL 04", "EXTREME VAULT · SIMULTANEOUS SYSTEM MANAGEMENT");
   updateHud();
   render();
 }
 
-hudElements.enterLevel2.addEventListener("click", enterLevel2);
-hudElements.enterLevel3.addEventListener("click", enterLevel3);
-hudElements.enterLevel4.addEventListener("click", enterLevel4);
+function restartCurrentLevel() {
+  gameState.score = gameState.levelStartScore;
+  playSoundEffect("click");
+  if (gameState.currentLevel === 4) {
+    enterLevel4(true);
+  } else if (gameState.currentLevel === 3) {
+    enterLevel3(true);
+  } else if (gameState.currentLevel === 2) {
+    enterLevel2(true);
+  } else {
+    enterLevel1(false);
+  }
+}
+
+function restartCampaign() {
+  playSoundEffect("click");
+  enterLevel1(true);
+}
+
+hudElements.enterLevel2.addEventListener("click", () => enterLevel2(false));
+hudElements.enterLevel3.addEventListener("click", () => enterLevel3(false));
+hudElements.enterLevel4.addEventListener("click", () => enterLevel4(false));
+if (hudElements.btnPause) {
+  hudElements.btnPause.addEventListener("click", togglePause);
+}
+if (hudElements.btnRestart) {
+  hudElements.btnRestart.addEventListener("click", restartCurrentLevel);
+}
+if (hudElements.btnMute) {
+  hudElements.btnMute.addEventListener("click", toggleMute);
+}
+if (hudElements.overlayPrimary) {
+  hudElements.overlayPrimary.addEventListener("click", () => {
+    if (gameState.victory) {
+      restartCampaign();
+    } else if (gameState.failed) {
+      restartCurrentLevel();
+    } else if (gameState.paused) {
+      togglePause();
+    }
+  });
+}
+if (hudElements.overlaySecondary) {
+  hudElements.overlaySecondary.addEventListener("click", () => {
+    if (gameState.victory) {
+      enterLevel4(true);
+    } else if (gameState.failed) {
+      restartCampaign();
+    } else {
+      restartCurrentLevel();
+    }
+  });
+}
 
 const controlKeys = new Set([
   "ArrowUp",
@@ -3933,6 +4645,24 @@ const jumpKeys = new Set(["ArrowUp", "w", " "]);
 
 window.addEventListener("keydown", (event) => {
   const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+  if (key === "p" || key === "Escape") {
+    event.preventDefault();
+    togglePause();
+    return;
+  }
+  if (key === "r" && !event.ctrlKey && !event.metaKey) {
+    event.preventDefault();
+    restartCurrentLevel();
+    return;
+  }
+  if (key === "m") {
+    event.preventDefault();
+    toggleMute();
+    return;
+  }
+  if (gameState.paused || gameState.failed || gameState.victory) {
+    return;
+  }
   if (controlKeys.has(key)) {
     event.preventDefault();
     if (!gameState.keys.has(key) && jumpKeys.has(key)) {

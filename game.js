@@ -172,6 +172,8 @@ const gameState = {
     startedAt: -10,
     until: -10
   },
+  needsStaticRender: true,
+  supplyCacheVersion: 0,
   statusMessage: "",
   statusUntil: 0,
   player: {
@@ -378,6 +380,7 @@ function togglePause() {
     return;
   }
   gameState.paused = !gameState.paused;
+  gameState.needsStaticRender = true;
   gameState.keys.clear();
   gameState.jumpQueued = false;
   gameState.launchQueued = false;
@@ -409,6 +412,7 @@ function triggerFailure(reason) {
   }
   gameState.failed = true;
   gameState.paused = false;
+  gameState.needsStaticRender = true;
   gameState.failureReason = reason;
   gameState.keys.clear();
   playSoundEffect("fail");
@@ -422,6 +426,7 @@ function triggerVictory() {
   }
   gameState.victory = true;
   gameState.paused = false;
+  gameState.needsStaticRender = true;
   gameState.keys.clear();
   playSoundEffect("victory");
   updateOverlayUi();
@@ -1714,6 +1719,41 @@ function setHudStatus(element, label, state) {
   }
 }
 
+let throughputSnapshot = {
+  time: -1,
+  version: -1,
+  total: 0,
+  chutes: [0, 0]
+};
+
+function computeThroughputSnapshot() {
+  if (
+    throughputSnapshot.time === gameState.elapsedTime &&
+    throughputSnapshot.version === gameState.supplyCacheVersion
+  ) {
+    return throughputSnapshot;
+  }
+
+  const cutoff = gameState.elapsedTime - 60;
+  let total = 0;
+  let chuteA = 0;
+  let chuteB = 0;
+  for (const event of gameState.supplyEvents) {
+    if (event.time >= cutoff) {
+      total += event.amount;
+      chuteA += event.chuteAmounts[0];
+      chuteB += event.chuteAmounts[1];
+    }
+  }
+  throughputSnapshot = {
+    time: gameState.elapsedTime,
+    version: gameState.supplyCacheVersion,
+    total,
+    chutes: [chuteA, chuteB]
+  };
+  return throughputSnapshot;
+}
+
 function recordSupply(amount, preferredChute) {
   if (!Number.isFinite(amount) || amount <= 0) {
     throw new RangeError("Supply amount must be a positive number.");
@@ -1743,6 +1783,7 @@ function recordSupply(amount, preferredChute) {
   gameState.supplyEvents = gameState.supplyEvents.filter(
     (event) => event.time >= gameState.elapsedTime - 60
   );
+  gameState.supplyCacheVersion += 1;
   for (let index = 0; index < OUTPUT_CHUTE_COUNT; index += 1) {
     if (chuteAmounts[index] > 0) {
       gameState.outputChutes[index].flashUntil = gameState.elapsedTime + 1;
@@ -1751,21 +1792,12 @@ function recordSupply(amount, preferredChute) {
 }
 
 function getSupplyThroughput() {
-  const cutoff = gameState.elapsedTime - 60;
-  return gameState.supplyEvents.reduce(
-    (total, event) => total + (event.time >= cutoff ? event.amount : 0),
-    0
-  );
+  return computeThroughputSnapshot().total;
 }
 
 function getChuteThroughputs() {
-  const cutoff = gameState.elapsedTime - 60;
-  return gameState.outputChutes.map((_, index) =>
-    gameState.supplyEvents.reduce(
-      (total, event) => total + (event.time >= cutoff ? event.chuteAmounts[index] : 0),
-      0
-    )
-  );
+  const chutes = computeThroughputSnapshot().chutes;
+  return [chutes[0], chutes[1]];
 }
 
 function allocateSupply(amount, throughput) {
@@ -2448,7 +2480,8 @@ function launchNearestDisc() {
   }
 
   const target = getStroboscopePositions()[targetIndex];
-  if (Math.sign(target.x - nearestDisc.x) !== player.facing) {
+  const horizontalDelta = target.x - nearestDisc.x;
+  if (Math.abs(horizontalDelta) > 2 && Math.sign(horizontalDelta) !== player.facing) {
     showStatus("TURN TO FACE THE STROBOSCOPE ARRAY");
     return;
   }
@@ -2597,12 +2630,27 @@ function updateDiscs(deltaTime) {
 function resizeCanvas() {
   const bounds = canvas.getBoundingClientRect();
   const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+  const previousWidth = gameState.width;
 
   gameState.width = bounds.width;
   gameState.height = bounds.height;
   canvas.width = Math.round(bounds.width * pixelRatio);
   canvas.height = Math.round(bounds.height * pixelRatio);
   context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+  backdropCache.dirty = true;
+  gameState.needsStaticRender = true;
+
+  if (previousWidth > 0 && gameState.width > 0 && gameState.width !== previousWidth) {
+    const scaleX = gameState.width / previousWidth;
+    gameState.player.x *= scaleX;
+    for (const disc of gameState.discs) {
+      disc.x *= scaleX;
+      disc.originX *= scaleX;
+      if (disc.state === "returning" || (disc.state === "idle" && disc.grounded)) {
+        disc.originY = getFloorY() - disc.radius;
+      }
+    }
+  }
 
   gameState.player.x = Math.max(
     0,
@@ -2621,6 +2669,9 @@ function resizeCanvas() {
 }
 
 function update(deltaTime) {
+  if (!gameState.width || !gameState.height) {
+    return;
+  }
   const player = gameState.player;
   const previousCenterX = player.x + player.width / 2;
   const wasGrounded = player.grounded;
@@ -2873,22 +2924,22 @@ function roundedRect(x, y, width, height, radius) {
   context.roundRect(x, y, width, height, radius);
 }
 
-function drawPipe(x1, y1, x2, y2, lineWidth) {
-  context.beginPath();
-  context.moveTo(x1, y1);
-  context.lineTo(x2, y2);
-  context.lineCap = "round";
-  context.strokeStyle = "#07131e";
-  context.lineWidth = lineWidth + 8;
-  context.stroke();
+function drawPipe(x1, y1, x2, y2, lineWidth, targetContext = context) {
+  targetContext.beginPath();
+  targetContext.moveTo(x1, y1);
+  targetContext.lineTo(x2, y2);
+  targetContext.lineCap = "round";
+  targetContext.strokeStyle = "#07131e";
+  targetContext.lineWidth = lineWidth + 8;
+  targetContext.stroke();
 
-  context.strokeStyle = "#315b6d";
-  context.lineWidth = lineWidth;
-  context.stroke();
+  targetContext.strokeStyle = "#315b6d";
+  targetContext.lineWidth = lineWidth;
+  targetContext.stroke();
 
-  context.strokeStyle = "rgba(112, 235, 255, 0.8)";
-  context.lineWidth = Math.max(2, lineWidth * 0.16);
-  context.stroke();
+  targetContext.strokeStyle = "rgba(112, 235, 255, 0.8)";
+  targetContext.lineWidth = Math.max(2, lineWidth * 0.16);
+  targetContext.stroke();
 }
 
 function drawOutputChutes() {
@@ -3192,29 +3243,29 @@ function drawBoardingGapSurface(gap) {
   }
 }
 
-function drawIceShard(x, y, size, mirrored) {
+function drawIceShard(x, y, size, mirrored, targetContext = context) {
   const direction = mirrored ? -1 : 1;
-  context.beginPath();
-  context.moveTo(x, y + size);
-  context.lineTo(x + direction * size * 0.22, y + size * 0.58);
-  context.lineTo(x + direction * size * 0.12, y + size * 0.2);
-  context.lineTo(x + direction * size * 0.48, y);
-  context.lineTo(x + direction * size * 0.58, y + size * 0.54);
-  context.lineTo(x + direction * size, y + size * 0.3);
-  context.lineTo(x + direction * size * 0.76, y + size);
-  context.closePath();
-  context.fillStyle = "rgba(91, 207, 231, 0.14)";
-  context.fill();
-  context.strokeStyle = "rgba(172, 245, 255, 0.42)";
-  context.lineWidth = 1;
-  context.stroke();
+  targetContext.beginPath();
+  targetContext.moveTo(x, y + size);
+  targetContext.lineTo(x + direction * size * 0.22, y + size * 0.58);
+  targetContext.lineTo(x + direction * size * 0.12, y + size * 0.2);
+  targetContext.lineTo(x + direction * size * 0.48, y);
+  targetContext.lineTo(x + direction * size * 0.58, y + size * 0.54);
+  targetContext.lineTo(x + direction * size, y + size * 0.3);
+  targetContext.lineTo(x + direction * size * 0.76, y + size);
+  targetContext.closePath();
+  targetContext.fillStyle = "rgba(91, 207, 231, 0.14)";
+  targetContext.fill();
+  targetContext.strokeStyle = "rgba(172, 245, 255, 0.42)";
+  targetContext.lineWidth = 1;
+  targetContext.stroke();
 
-  context.beginPath();
-  context.moveTo(x + direction * size * 0.48, y + size * 0.08);
-  context.lineTo(x + direction * size * 0.5, y + size * 0.82);
-  context.lineTo(x + direction * size * 0.8, y + size * 0.94);
-  context.strokeStyle = "rgba(190, 250, 255, 0.25)";
-  context.stroke();
+  targetContext.beginPath();
+  targetContext.moveTo(x + direction * size * 0.48, y + size * 0.08);
+  targetContext.lineTo(x + direction * size * 0.5, y + size * 0.82);
+  targetContext.lineTo(x + direction * size * 0.8, y + size * 0.94);
+  targetContext.strokeStyle = "rgba(190, 250, 255, 0.25)";
+  targetContext.stroke();
 }
 
 function drawFrostConsole() {
@@ -3324,8 +3375,20 @@ function drawTutorialPanel() {
   );
 }
 
-function drawGear(gear) {
-  const { x, y } = getGearPosition(gear);
+const gearSpriteCache = new Map();
+
+function getGearSprite(gear) {
+  const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+  const key = `${gear.radius}|${gear.teeth}|${gear.state}|${pixelRatio}`;
+  const cached = gearSpriteCache.get(key);
+  if (cached) {
+    return cached;
+  }
+
+  if (gearSpriteCache.size > 48) {
+    gearSpriteCache.clear();
+  }
+
   const isFrozen = gear.state === "frozen";
   const isSynchronized = gear.state === "synchronized";
   const color = isFrozen
@@ -3334,13 +3397,19 @@ function drawGear(gear) {
       ? { light: "#b9fbff", dark: "#286b83", edge: "#74edff", hub: "#43d7f0" }
       : { light: "#9bc5d1", dark: "#244858", edge: "#6d9dab", hub: "#193c4b" };
 
-  context.save();
-  context.translate(x, y);
-  context.rotate(gear.angle);
-  context.shadowColor = isFrozen ? "#d7ffff" : "#51e4fb";
-  context.shadowBlur = isFrozen ? 18 : isSynchronized ? 13 : 4;
+  const pad = 22;
+  const size = (gear.radius + pad) * 2;
+  const halfSize = size / 2;
+  const offscreen = document.createElement("canvas");
+  offscreen.width = Math.round(size * pixelRatio);
+  offscreen.height = Math.round(size * pixelRatio);
+  const spriteCtx = offscreen.getContext("2d");
+  spriteCtx.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+  spriteCtx.translate(halfSize, halfSize);
 
-  context.beginPath();
+  spriteCtx.shadowColor = isFrozen ? "#d7ffff" : "#51e4fb";
+  spriteCtx.shadowBlur = isFrozen ? 18 : isSynchronized ? 13 : 4;
+  spriteCtx.beginPath();
   for (let point = 0; point < gear.teeth * 4; point += 1) {
     const radius = point % 4 === 1 || point % 4 === 2
       ? gear.radius
@@ -3349,45 +3418,58 @@ function drawGear(gear) {
     const px = Math.cos(angle) * radius;
     const py = Math.sin(angle) * radius;
     if (point === 0) {
-      context.moveTo(px, py);
+      spriteCtx.moveTo(px, py);
     } else {
-      context.lineTo(px, py);
+      spriteCtx.lineTo(px, py);
     }
   }
-  context.closePath();
+  spriteCtx.closePath();
 
-  const metal = context.createLinearGradient(-gear.radius, -gear.radius, gear.radius, gear.radius);
+  const metal = spriteCtx.createLinearGradient(-gear.radius, -gear.radius, gear.radius, gear.radius);
   metal.addColorStop(0, color.light);
   metal.addColorStop(0.48, "#5e93a3");
   metal.addColorStop(1, color.dark);
-  context.fillStyle = metal;
-  context.fill();
-  context.strokeStyle = color.edge;
-  context.lineWidth = isFrozen ? 1.8 : 1;
-  context.stroke();
-  context.shadowBlur = 0;
+  spriteCtx.fillStyle = metal;
+  spriteCtx.fill();
+  spriteCtx.strokeStyle = color.edge;
+  spriteCtx.lineWidth = isFrozen ? 1.8 : 1;
+  spriteCtx.stroke();
+  spriteCtx.shadowBlur = 0;
 
-  context.beginPath();
-  context.arc(0, 0, gear.radius * 0.62, 0, Math.PI * 2);
-  context.strokeStyle = "rgba(10, 34, 47, 0.9)";
-  context.lineWidth = Math.max(1.5, gear.radius * 0.12);
-  context.stroke();
+  spriteCtx.beginPath();
+  spriteCtx.arc(0, 0, gear.radius * 0.62, 0, Math.PI * 2);
+  spriteCtx.strokeStyle = "rgba(10, 34, 47, 0.9)";
+  spriteCtx.lineWidth = Math.max(1.5, gear.radius * 0.12);
+  spriteCtx.stroke();
 
   for (let spoke = 0; spoke < 3; spoke += 1) {
-    context.save();
-    context.rotate(spoke * Math.PI * 2 / 3);
-    context.fillStyle = color.dark;
-    context.fillRect(-gear.radius * 0.09, -gear.radius * 0.55, gear.radius * 0.18, gear.radius * 0.36);
-    context.restore();
+    spriteCtx.save();
+    spriteCtx.rotate(spoke * Math.PI * 2 / 3);
+    spriteCtx.fillStyle = color.dark;
+    spriteCtx.fillRect(-gear.radius * 0.09, -gear.radius * 0.55, gear.radius * 0.18, gear.radius * 0.36);
+    spriteCtx.restore();
   }
 
-  context.beginPath();
-  context.arc(0, 0, gear.radius * 0.28, 0, Math.PI * 2);
-  context.fillStyle = color.hub;
-  context.fill();
-  context.strokeStyle = "#d5ffff";
-  context.lineWidth = 1;
-  context.stroke();
+  spriteCtx.beginPath();
+  spriteCtx.arc(0, 0, gear.radius * 0.28, 0, Math.PI * 2);
+  spriteCtx.fillStyle = color.hub;
+  spriteCtx.fill();
+  spriteCtx.strokeStyle = "#d5ffff";
+  spriteCtx.lineWidth = 1;
+  spriteCtx.stroke();
+
+  const sprite = { canvas: offscreen, size, halfSize };
+  gearSpriteCache.set(key, sprite);
+  return sprite;
+}
+
+function drawGear(gear) {
+  const { x, y } = getGearPosition(gear);
+  const sprite = getGearSprite(gear);
+  context.save();
+  context.translate(x, y);
+  context.rotate(gear.angle);
+  context.drawImage(sprite.canvas, -sprite.halfSize, -sprite.halfSize, sprite.size, sprite.size);
   context.restore();
 }
 
@@ -4032,8 +4114,160 @@ function drawLaneLabels(platforms) {
   context.restore();
 }
 
+const backdropCache = {
+  canvas: document.createElement("canvas"),
+  context: null,
+  width: 0,
+  height: 0,
+  pixelRatio: 0,
+  level: 0,
+  dirty: true
+};
+
+function ensureBackdropCache() {
+  const { width, height } = gameState;
+  const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+  if (!width || !height) {
+    return null;
+  }
+  if (
+    !backdropCache.dirty &&
+    backdropCache.width === width &&
+    backdropCache.height === height &&
+    backdropCache.pixelRatio === pixelRatio &&
+    backdropCache.level === gameState.currentLevel
+  ) {
+    return backdropCache.canvas;
+  }
+
+  backdropCache.width = width;
+  backdropCache.height = height;
+  backdropCache.pixelRatio = pixelRatio;
+  backdropCache.level = gameState.currentLevel;
+  backdropCache.dirty = false;
+  backdropCache.canvas.width = Math.round(width * pixelRatio);
+  backdropCache.canvas.height = Math.round(height * pixelRatio);
+  if (!backdropCache.context) {
+    backdropCache.context = backdropCache.canvas.getContext("2d");
+  }
+  const ctx = backdropCache.context;
+  ctx.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+
+  const background = ctx.createLinearGradient(0, 0, width, height);
+  background.addColorStop(0, "#17394c");
+  background.addColorStop(0.38, "#102b3d");
+  background.addColorStop(1, "#071522");
+  ctx.fillStyle = background;
+  ctx.fillRect(0, 0, width, height);
+
+  const ambientGlow = ctx.createRadialGradient(
+    width * 0.48,
+    height * 0.43,
+    8,
+    width * 0.48,
+    height * 0.43,
+    Math.max(width, height) * 0.62
+  );
+  ambientGlow.addColorStop(0, "rgba(76, 195, 220, 0.16)");
+  ambientGlow.addColorStop(1, "rgba(4, 17, 28, 0)");
+  ctx.fillStyle = ambientGlow;
+  ctx.fillRect(0, 0, width, height);
+
+  const wallInset = Math.max(14, width * 0.055);
+  const wallGradient = ctx.createLinearGradient(0, 0, width, 0);
+  wallGradient.addColorStop(0, "rgba(5, 18, 29, 0.72)");
+  wallGradient.addColorStop(0.12, "rgba(69, 125, 146, 0.2)");
+  wallGradient.addColorStop(0.5, "rgba(132, 206, 218, 0.08)");
+  wallGradient.addColorStop(0.88, "rgba(69, 125, 146, 0.2)");
+  wallGradient.addColorStop(1, "rgba(5, 18, 29, 0.72)");
+  ctx.fillStyle = wallGradient;
+  ctx.fillRect(wallInset, 0, width - wallInset * 2, height);
+
+  const panelCount = Math.max(3, Math.floor(width / 78));
+  ctx.lineWidth = 1;
+  for (let index = 0; index <= panelCount; index += 1) {
+    const x = wallInset + (width - wallInset * 2) * index / panelCount;
+    ctx.strokeStyle = index % 2 === 0
+      ? "rgba(126, 223, 239, 0.18)"
+      : "rgba(137, 196, 214, 0.08)";
+    ctx.beginPath();
+    ctx.moveTo(x, 24);
+    ctx.lineTo(x, height * 0.83);
+    ctx.stroke();
+  }
+
+  for (let index = 0; index < 4; index += 1) {
+    const y = 122 + index * height * 0.145;
+    const size = 27 + (index % 2) * 9;
+    drawIceShard(wallInset + 7, y, size, false, ctx);
+    drawIceShard(width - wallInset - 7, y + 34, size, true, ctx);
+  }
+
+  const pipeY = 62;
+  drawPipe(wallInset + 8, pipeY, width - wallInset - 8, pipeY, 12, ctx);
+  drawPipe(wallInset + 8, pipeY, wallInset + 8, height * 0.77, 9, ctx);
+  drawPipe(width - wallInset - 8, pipeY, width - wallInset - 8, height * 0.77, 9, ctx);
+
+  for (let index = 0; index < 5; index += 1) {
+    const x = wallInset + 24 + index * (width - wallInset * 2 - 48) / 4;
+    ctx.beginPath();
+    ctx.arc(x, pipeY, 7, 0, Math.PI * 2);
+    ctx.fillStyle = "#244f62";
+    ctx.fill();
+    ctx.strokeStyle = "#79eaff";
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(x, pipeY, 2, 0, Math.PI * 2);
+    ctx.fillStyle = "#c6ffff";
+    ctx.fill();
+  }
+
+  const platforms = getPlatforms();
+  if (gameState.currentLevel === 2) {
+    drawPipe(width * 0.5, height * 0.57, width * 0.5, platforms[2].y, 7, ctx);
+  } else if (gameState.currentLevel >= 3) {
+    const targets = getStroboscopePositions();
+    for (const target of targets) {
+      drawPipe(target.x, pipeY, target.x, target.y - 28, 5, ctx);
+    }
+    const links = gameState.currentLevel === 4
+      ? [[0, 1], [1, 2], [2, 3], [3, 4], [4, 5]]
+      : [[0, 1], [1, 2], [2, 3], [3, 4]];
+    for (const [firstIndex, secondIndex] of links) {
+      const first = platforms[firstIndex];
+      const second = platforms[secondIndex];
+      drawPipe(first.x + first.width, first.y + 7, second.x, second.y + 7, 4, ctx);
+    }
+  }
+
+  const floorY = height * 0.82;
+  const floorGradient = ctx.createLinearGradient(0, floorY, 0, height);
+  floorGradient.addColorStop(0, "#31586a");
+  floorGradient.addColorStop(0.12, "#142d3e");
+  floorGradient.addColorStop(1, "#081622");
+  ctx.fillStyle = floorGradient;
+  ctx.fillRect(0, floorY, width, height - floorY);
+  ctx.strokeStyle = "rgba(117, 226, 243, 0.2)";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(0, floorY);
+  ctx.lineTo(width, floorY);
+  for (let index = 0; index <= 6; index += 1) {
+    const x = width * index / 6;
+    ctx.moveTo(x, floorY);
+    ctx.lineTo(width / 2 + (x - width / 2) * 1.8, height);
+  }
+  ctx.stroke();
+
+  return backdropCache.canvas;
+}
+
 function render() {
   const { width, height } = gameState;
+  if (!width || !height) {
+    return;
+  }
   context.clearRect(0, 0, width, height);
 
   context.save();
@@ -4045,56 +4279,12 @@ function render() {
     context.translate(shakeX, shakeY);
   }
 
-  const background = context.createLinearGradient(0, 0, width, height);
-  background.addColorStop(0, "#17394c");
-  background.addColorStop(0.38, "#102b3d");
-  background.addColorStop(1, "#071522");
-  context.fillStyle = background;
-  context.fillRect(0, 0, width, height);
-
-  const ambientGlow = context.createRadialGradient(
-    width * 0.48,
-    height * 0.43,
-    8,
-    width * 0.48,
-    height * 0.43,
-    Math.max(width, height) * 0.62
-  );
-  ambientGlow.addColorStop(0, "rgba(76, 195, 220, 0.16)");
-  ambientGlow.addColorStop(1, "rgba(4, 17, 28, 0)");
-  context.fillStyle = ambientGlow;
-  context.fillRect(0, 0, width, height);
+  const cachedBackdrop = ensureBackdropCache();
+  if (cachedBackdrop) {
+    context.drawImage(cachedBackdrop, 0, 0, width, height);
+  }
 
   const wallInset = Math.max(14, width * 0.055);
-  const wallGradient = context.createLinearGradient(0, 0, width, 0);
-  wallGradient.addColorStop(0, "rgba(5, 18, 29, 0.72)");
-  wallGradient.addColorStop(0.12, "rgba(69, 125, 146, 0.2)");
-  wallGradient.addColorStop(0.5, "rgba(132, 206, 218, 0.08)");
-  wallGradient.addColorStop(0.88, "rgba(69, 125, 146, 0.2)");
-  wallGradient.addColorStop(1, "rgba(5, 18, 29, 0.72)");
-  context.fillStyle = wallGradient;
-  context.fillRect(wallInset, 0, width - wallInset * 2, height);
-
-  const panelCount = Math.max(3, Math.floor(width / 78));
-  context.lineWidth = 1;
-  for (let index = 0; index <= panelCount; index += 1) {
-    const x = wallInset + (width - wallInset * 2) * index / panelCount;
-    context.strokeStyle = index % 2 === 0
-      ? "rgba(126, 223, 239, 0.18)"
-      : "rgba(137, 196, 214, 0.08)";
-    context.beginPath();
-    context.moveTo(x, 24);
-    context.lineTo(x, height * 0.83);
-    context.stroke();
-  }
-
-  for (let index = 0; index < 4; index += 1) {
-    const y = 122 + index * height * 0.145;
-    const size = 27 + (index % 2) * 9;
-    drawIceShard(wallInset + 7, y, size, false);
-    drawIceShard(width - wallInset - 7, y + 34, size, true);
-  }
-
   for (let index = 0; index < 9; index += 1) {
     const x = ((index * 67 + 29) % Math.max(1, width - 24)) + 12;
     const y = ((index * 113 + 41) % Math.max(1, height - 24)) + 12;
@@ -4104,35 +4294,10 @@ function render() {
   }
 
   const pipeY = 62;
-  drawPipe(wallInset + 8, pipeY, width - wallInset - 8, pipeY, 12);
-  drawPipe(wallInset + 8, pipeY, wallInset + 8, height * 0.77, 9);
-  drawPipe(width - wallInset - 8, pipeY, width - wallInset - 8, height * 0.77, 9);
-
-  for (let index = 0; index < 5; index += 1) {
-    const x = wallInset + 24 + index * (width - wallInset * 2 - 48) / 4;
-    context.beginPath();
-    context.arc(x, pipeY, 7, 0, Math.PI * 2);
-    context.fillStyle = "#244f62";
-    context.fill();
-    context.strokeStyle = "#79eaff";
-    context.lineWidth = 2;
-    context.stroke();
-    context.beginPath();
-    context.arc(x, pipeY, 2, 0, Math.PI * 2);
-    context.fillStyle = "#c6ffff";
-    context.fill();
-  }
-
   drawTutorialPanel();
 
   const platforms = getPlatforms();
-  if (gameState.currentLevel === 2) {
-    drawPipe(width * 0.5, height * 0.57, width * 0.5, platforms[2].y, 7);
-  } else if (gameState.currentLevel >= 3) {
-    const targets = getStroboscopePositions();
-    for (const target of targets) {
-      drawPipe(target.x, pipeY, target.x, target.y - 28, 5);
-    }
+  if (gameState.currentLevel >= 3) {
     drawLevel3SyncBus(pipeY);
     const nodes = getLevel3FractureNodes();
     const links = gameState.currentLevel === 4
@@ -4141,13 +4306,6 @@ function render() {
     for (const [firstIndex, secondIndex] of links) {
       const first = platforms[firstIndex];
       const second = platforms[secondIndex];
-      drawPipe(
-        first.x + first.width,
-        first.y + 7,
-        second.x,
-        second.y + 7,
-        4
-      );
       const firstNode = nodes[firstIndex];
       const secondNode = nodes[secondIndex];
       const hasHazard = (firstNode && (firstNode.state === "warning" || firstNode.state === "danger")) ||
@@ -4176,24 +4334,6 @@ function render() {
     drawFrostFracture(fracture);
   }
 
-  const floorY = height * 0.82;
-  const floorGradient = context.createLinearGradient(0, floorY, 0, height);
-  floorGradient.addColorStop(0, "#31586a");
-  floorGradient.addColorStop(0.12, "#142d3e");
-  floorGradient.addColorStop(1, "#081622");
-  context.fillStyle = floorGradient;
-  context.fillRect(0, floorY, width, height - floorY);
-  context.strokeStyle = "rgba(117, 226, 243, 0.2)";
-  context.lineWidth = 1;
-  context.beginPath();
-  context.moveTo(0, floorY);
-  context.lineTo(width, floorY);
-  for (let index = 0; index <= 6; index += 1) {
-    const x = width * index / 6;
-    context.moveTo(x, floorY);
-    context.lineTo(width / 2 + (x - width / 2) * 1.8, height);
-  }
-  context.stroke();
   drawOutputChutes();
   drawCryoVents();
   drawShutterAlignmentZones();
@@ -4248,7 +4388,10 @@ function gameLoop(timestamp) {
 
   if (gameState.paused || gameState.failed || gameState.victory) {
     gameState.lastFrameTime = timestamp;
-    render();
+    if (gameState.needsStaticRender) {
+      render();
+      gameState.needsStaticRender = false;
+    }
     window.requestAnimationFrame(gameLoop);
     return;
   }
@@ -4285,6 +4428,9 @@ function resetSharedLevelState() {
   gameState.paused = false;
   gameState.failed = false;
   gameState.victory = false;
+  gameState.needsStaticRender = true;
+  backdropCache.dirty = true;
+  gameState.supplyCacheVersion += 1;
   gameState.failureReason = "";
   gameState.integrity = 100;
   gameState.elapsedTime = 0;
